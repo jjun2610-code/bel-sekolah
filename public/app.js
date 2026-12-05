@@ -133,7 +133,7 @@ function showLogin(msg) {
 function logout(expired = false) {
   store.del('bel_token');
   S.token = null; S.data = null; S.sig = '';
-  previewEl.pause();
+  previewEl.pause(); stopLocal();
   showLogin(expired ? 'Sesi berakhir. Masukkan PIN lagi.' : '');
 }
 $('#loginForm').addEventListener('submit', async (e) => {
@@ -294,13 +294,22 @@ function vBel() {
       <p class="sub" style="margin-top:8px">${manual ? 'Jadwal dimatikan. Bel hanya berbunyi saat Anda menekan tombol di bawah.' : 'ESP32 membunyikan bel sesuai jadwal. Tombol di bawah tetap bisa dipakai kapan saja.'}</p>
     </section>
 
+    <section aria-label="Tempat bunyi">
+      <h2 class="sub" style="margin-bottom:8px">Bel berbunyi di</h2>
+      <div class="chips" role="group" aria-label="Tempat bunyi">
+        <button type="button" class="chip" data-action="outesp" aria-pressed="${espOn()}">ESP32 (speaker sekolah)</button>
+        <button type="button" class="chip" data-action="outlocal" aria-pressed="${local.on}">Laptop/HP ini</button>
+      </div>
+      <p class="sub" style="margin-top:8px">${!espOn() && !local.on ? 'Belum ada tempat bunyi yang dipilih. Bel tidak akan berbunyi.' : local.on && !manual ? 'Jadwal juga dibunyikan di perangkat ini selama halaman ini tetap terbuka dan layar tidak tidur.' : espOn() ? 'Bel berbunyi lewat speaker ESP32.' : 'Suara hanya keluar dari perangkat ini.'}</p>
+    </section>
+
     <section aria-label="Bel berikutnya">
       <h2 class="sub" style="margin-bottom:6px">Bel berikutnya</h2>
       <div id="next">${nextHTML()}</div>
     </section>
 
     <section class="control" aria-label="Bel manual">
-      <div class="head"><div><h2 class="h2">Bunyikan sekarang</h2><p class="sub">${online ? 'Perintah dikirim lewat internet ke ESP32.' : 'ESP32 sedang offline, perintah tidak akan terkirim.'}</p></div></div>
+      <div class="head"><div><h2 class="h2">Bunyikan sekarang</h2><p class="sub">${!espOn() ? 'ESP32 dimatikan. Suara hanya dari perangkat ini.' : online ? 'Perintah dikirim lewat internet ke ESP32.' : 'ESP32 sedang offline, perintah tidak akan terkirim.'}</p></div></div>
       <div class="fields">
         <label class="field"><span class="field__label">Suara</span><select id="uiTrack">${trackOptions(S.ui.track)}</select></label>
         <div class="field"><span class="field__label" id="durLabel">Lama berbunyi</span>
@@ -590,6 +599,87 @@ async function uploadAudio(file, name, replaceId) {
   finally { S.upload = null; await refresh(true); }
 }
 
+/* ---------------------------------------------------------------- suara di perangkat ini (laptop/HP) */
+const bellEl = new Audio();
+bellEl.preload = 'auto';
+const local = { on: store.get('bel_local') === '1', ctx: null, timer: null, beepTimer: null };
+const espOn = () => S.data?.config?.settings?.esp_output !== false;
+
+function getCtx() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  local.ctx = local.ctx || new AC();
+  if (local.ctx.state === 'suspended') local.ctx.resume().catch(() => {});
+  return local.ctx;
+}
+function beepOnce() { // "ding-dong" bawaan
+  const c = getCtx(); if (!c) return;
+  const vol = (S.data?.config?.settings?.volume ?? 80) / 100;
+  const t = c.currentTime;
+  [[880, 0], [660, 0.7]].forEach(([f, d]) => {
+    const o = c.createOscillator(), g = c.createGain();
+    o.type = 'sine'; o.frequency.value = f;
+    g.gain.setValueAtTime(0.0001, t + d);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.001, 0.6 * vol), t + d + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.65);
+    o.connect(g).connect(c.destination); o.start(t + d); o.stop(t + d + 0.7);
+  });
+}
+function stopLocal() {
+  clearTimeout(local.timer); clearInterval(local.beepTimer);
+  bellEl.pause(); bellEl.loop = false;
+}
+async function playLocal(audioId, duration) {
+  stopLocal();
+  getCtx();
+  if (audioId) {
+    try {
+      const r = await api('/api/audio', { body: { op: 'preview', id: audioId } });
+      bellEl.src = r.url;
+      bellEl.volume = Math.min(1, Math.max(0, (S.data?.config?.settings?.volume ?? 80) / 100));
+      bellEl.loop = duration > 0;
+      await bellEl.play();
+    } catch (err) {
+      toast('Suara gagal diputar di perangkat ini, dipakai nada bawaan.', 'warn');
+      audioId = null;
+    }
+  }
+  if (!audioId) {
+    beepOnce();
+    if (duration > 0) local.beepTimer = setInterval(beepOnce, 1600);
+  }
+  if (duration > 0) local.timer = setTimeout(stopLocal, duration * 1000);
+  else if (!audioId) local.timer = setTimeout(stopLocal, 1500);
+}
+
+// Jadwal di perangkat ini: hanya berjalan selama halaman terbuka, mode Otomatis, dan "perangkat ini" aktif.
+const firedLocal = new Set();
+let localReady = false;
+function localSchedule() {
+  if (!local.on || !S.token || !S.data || isManual()) { localReady = false; return; }
+  const now = wibNow();
+  const profile = profileFor(now.date, now.wday);
+  const due = [];
+  for (const e of S.data.schedule) {
+    if (e.profile !== profile || !e.enabled || !e.days.includes(now.wday)) continue;
+    const m = Number(e.time.slice(0, 2)) * 60 + Number(e.time.slice(3));
+    const elapsed = (now.min - m) * 60 + now.sec;
+    if (elapsed < 0 || elapsed > 45) continue; // tepat waktu, atau telat paling lama 45 detik (tab di latar belakang)
+    const key = `${now.date}|${e.id}|${e.time}`;
+    if (firedLocal.has(key)) continue;
+    firedLocal.add(key);
+    due.push({ e, m });
+  }
+  if (firedLocal.size > 200) firedLocal.clear();
+  if (!localReady) { localReady = true; return; } // pembukaan halaman di tengah menit: jangan membunyikan bel terlambat
+  if (!due.length) return;
+  due.sort((a, b) => a.m - b.m);
+  const { e } = due[0]; // satu bel per menit, sama seperti ESP32
+  toast(`Bel ${e.time}${e.label ? ' · ' + e.label : ''} berbunyi di perangkat ini`);
+  playLocal(e.audio_id, e.duration_sec);
+}
+setInterval(localSchedule, 1000);
+
 /* ---------------------------------------------------------------- aksi */
 async function sendCommand(body, okMsg) {
   try {
@@ -610,9 +700,28 @@ document.addEventListener('click', async (e) => {
     case 'ring': {
       el.classList.add('go'); setTimeout(() => el.classList.remove('go'), 900);
       const name = S.ui.track ? S.data.audio.find((x) => x.id === S.ui.track)?.name : 'nada bawaan';
-      return sendCommand({ type: 'ring', audio_id: S.ui.track || null, duration_sec: S.ui.duration }, `Perintah dikirim: ${name}`);
+      if (!espOn() && !local.on) return toast('Pilih tempat bunyi dulu: ESP32 atau perangkat ini.', 'warn');
+      if (local.on) { await playLocal(S.ui.track || null, S.ui.duration); if (!espOn()) toast(`Berbunyi di perangkat ini: ${name}`); }
+      if (espOn()) return sendCommand({ type: 'ring', audio_id: S.ui.track || null, duration_sec: S.ui.duration }, `Perintah dikirim: ${name}`);
+      return;
     }
-    case 'stop': return sendCommand({ type: 'stop' }, 'Perintah STOP dikirim');
+    case 'stop':
+      stopLocal();
+      if (espOn()) return sendCommand({ type: 'stop' }, 'Perintah STOP dikirim');
+      return toast('Dihentikan');
+    case 'outesp': {
+      try {
+        await api('/api/schedule', { body: { op: 'set_settings', esp_output: !espOn() } });
+        toast(espOn() ? 'ESP32 dimatikan: suara hanya dari perangkat ini' : 'ESP32 aktif kembali');
+      } catch (err) { toast(err.message, 'bad'); }
+      return refresh(true);
+    }
+    case 'outlocal': {
+      local.on = !local.on; store.set('bel_local', local.on ? '1' : '0');
+      if (local.on) { getCtx(); beepOnce(); toast('Suara perangkat ini aktif. Jaga halaman ini tetap terbuka.'); }
+      else { stopLocal(); toast('Suara perangkat ini dimatikan'); }
+      return render();
+    }
     case 'mode': {
       const mode = el.dataset.mode;
       if ((mode === 'manual') === isManual()) return;

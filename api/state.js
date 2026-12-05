@@ -54,7 +54,7 @@ export default api({ methods: ['GET'], auth: 'admin' }, async ({ db, query }) =>
     server_time: iso,
     today: wibParts(now),
     limits: { max_audio_bytes: MAX_AUDIO_BYTES, max_tracks: MAX_TRACKS, online_window_s: ONLINE_WINDOW_S },
-    config: { version: Number(cfg.version), profile_map: cfg.profile_map, overrides: cfg.overrides, settings: { ...cfg.settings, mode: cfg.settings?.mode === 'manual' ? 'manual' : 'auto' } },
+    config: { version: Number(cfg.version), profile_map: cfg.profile_map, overrides: cfg.overrides, settings: { ...cfg.settings, mode: cfg.settings?.mode === 'manual' ? 'manual' : 'auto', esp_output: cfg.settings?.esp_output !== false } },
     schedule: must(schedR).map(entryToClient),
     audio: must(audioR).map((a) => audioToClient(a, syncByAudio.get(a.id))),
     device,

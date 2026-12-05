@@ -88,6 +88,8 @@ static void handleCommands() {
       player.stop("dihentikan");
       logEvent("manual", "stop", "STOP dari aplikasi", c.id);
       queueAck(c.id, "done");
+    } else if (c.type == "ring" && !G.espOutput) {
+      queueAck(c.id, "ignored", "suara ESP32 dimatikan di aplikasi");
     } else if (c.type == "ring") {
       String label = "Bel manual";
       if (c.audioId.length()) {
@@ -116,7 +118,7 @@ static void runSchedule() {
     // check() tetap dipanggil di mode manual supaya menit yang lewat tercatat dan tidak
     // berbunyi terlambat saat mode dikembalikan ke otomatis
     const bell::Entry* e = scheduler.check(G.schedule, t, prev);
-    if (e && G.autoMode) {
+    if (e && G.autoMode && G.espOutput) {
       fire = true;
       audioId = e->audioId.c_str();
       label = e->label.length() ? e->label.c_str() : "Bel";

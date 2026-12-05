@@ -21,6 +21,7 @@ async function assertAudioReady(db, id) {
 //   set_settings  { volume?: 0-100, mode?: 'auto' | 'manual' }
 //                 auto   = ESP32 membunyikan bel sesuai jadwal
 //                 manual = jadwal dimatikan; bel hanya berbunyi dari tombol di aplikasi
+//                 esp_output?: boolean  false = ESP32 diam (jadwal & perintah diabaikan), suara hanya dari laptop/HP
 export default api({ methods: ['POST'], auth: 'admin' }, async ({ db, body }) => {
   switch (body.op) {
     case 'upsert': {
@@ -82,7 +83,8 @@ export default api({ methods: ['POST'], auth: 'admin' }, async ({ db, body }) =>
     case 'set_settings': {
       const hasVol = body.volume !== undefined;
       const hasMode = body.mode !== undefined;
-      if (!hasVol && !hasMode) throw new HttpError(400, 'Tidak ada pengaturan yang diubah');
+      const hasEsp = body.esp_output !== undefined;
+      if (!hasVol && !hasMode && !hasEsp) throw new HttpError(400, 'Tidak ada pengaturan yang diubah');
       const next = {};
       if (hasVol) {
         const vol = Number(body.volume);
@@ -92,6 +94,10 @@ export default api({ methods: ['POST'], auth: 'admin' }, async ({ db, body }) =>
       if (hasMode) {
         if (body.mode !== 'auto' && body.mode !== 'manual') throw new HttpError(400, 'Mode harus "auto" atau "manual"');
         next.mode = body.mode;
+      }
+      if (hasEsp) {
+        if (typeof body.esp_output !== 'boolean') throw new HttpError(400, 'esp_output harus true atau false');
+        next.esp_output = body.esp_output;
       }
       const cfg = must(await db.from('bell_config').select('settings').eq('id', 1).single());
       const settings = { ...cfg.settings, ...next };

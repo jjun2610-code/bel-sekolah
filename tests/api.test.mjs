@@ -197,6 +197,16 @@ test('jadwal: tambah, ubah, hapus, salin profil, profil per hari, override, volu
   assert.equal(cfgM.body.settings.mode, 'manual');
   await call(schedule, { headers: H, body: { op: 'set_settings', mode: 'auto' } });
 
+  // ESP32 bisa dimatikan (suara hanya dari laptop/HP); nilai bukan boolean ditolak
+  assert.equal((await call(schedule, { headers: H, body: { op: 'set_settings', esp_output: 'ya' } })).code, 400);
+  assert.equal((await call(devConfig, { method: 'GET', headers: devH() })).body.settings.esp_output, true);
+  const eo = await call(schedule, { headers: H, body: { op: 'set_settings', esp_output: false } });
+  assert.equal(eo.body.settings.esp_output, false);
+  assert.equal(eo.body.settings.mode, 'auto');
+  assert.equal((await call(devConfig, { method: 'GET', headers: devH() })).body.settings.esp_output, false);
+  assert.equal((await call(state, { method: 'GET', headers: H, query: {} })).body.config.settings.esp_output, false);
+  await call(schedule, { headers: H, body: { op: 'set_settings', esp_output: true } });
+
   await call(schedule, { headers: H, body: { op: 'delete', id } });
   assert.equal(db.tables.bell_schedule.length, 1);
 });
