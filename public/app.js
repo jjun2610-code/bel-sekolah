@@ -1,0 +1,676 @@
+// Bel Sekolah — aplikasi admin (PWA). Tanpa framework, tanpa build step.
+const $ = (s, r = document) => r.querySelector(s);
+const view = $('#view');
+const sheet = $('#sheet');
+const previewEl = $('#preview');
+
+const DAY = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+const DAY_SHORT = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
+const DAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
+const PROFILES = [['reguler', 'Reguler'], ['jumat', 'Jumat'], ['ujian', 'Ujian'], ['libur', 'Libur']];
+const PROFILE_NAME = Object.fromEntries(PROFILES);
+const DURATION_PRESETS = [[5, '5 dtk'], [10, '10 dtk'], [30, '30 dtk'], [60, '1 mnt'], [0, 'Sekali']];
+
+const S = {
+  token: null,
+  tab: 'bel',
+  data: null,
+  offline: false,
+  profileTab: 'reguler',
+  ui: { track: '', duration: 10, ringing: false },
+  upload: null, // { name, pct, stage }
+  previewing: null,
+  fastUntil: 0,
+  sig: '',
+};
+
+/* ---------------------------------------------------------------- util */
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad = (n) => String(n).padStart(2, '0');
+const store = {
+  get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* diabaikan */ } },
+  del: (k) => { try { localStorage.removeItem(k); } catch { /* diabaikan */ } },
+};
+
+const ICON = {
+  bell: '<path d="M6 17h12l-1.5-2V10a4.5 4.5 0 0 0-9 0v5L6 17Z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
+  cal: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/>',
+  music: '<path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/>',
+  chip: '<rect x="7" y="7" width="10" height="10" rx="1.5"/><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  play: '<path d="M8 5v14l11-7z"/>',
+  pause: '<path d="M8 5v14M16 5v14"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16v4Z"/>',
+  trash: '<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>',
+  up: '<path d="M12 16V5M7 10l5-5 5 5M5 20h14"/>',
+  swap: '<path d="M4 8h13l-3-3M20 16H7l3 3"/>',
+  copy: '<rect x="8" y="8" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
+};
+const ic = (name, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICON[name]}</svg>`;
+
+function toast(msg, kind = '') {
+  const el = document.createElement('div');
+  el.className = `toast ${kind ? 'toast--' + kind : ''}`;
+  el.textContent = msg;
+  $('#toasts').append(el);
+  setTimeout(() => el.remove(), kind === 'bad' ? 5500 : 3000);
+}
+
+function fmtBytes(n) {
+  if (n === null || n === undefined) return '–';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+  if (n < 1024 ** 3) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 ** 3).toFixed(1)} GB`;
+}
+function fmtDur(sec) {
+  if (sec === null || sec === undefined) return '';
+  const s = Math.round(sec);
+  return s >= 60 ? `${Math.floor(s / 60)}:${pad(s % 60)}` : `${s} dtk`;
+}
+function fmtDurationSetting(d) { return d === 0 ? 'Sekali putar' : d >= 60 && d % 60 === 0 ? `${d / 60} menit` : `${d} detik`; }
+
+/** Waktu WIB saat ini, dari jam HP (cukup akurat untuk tampilan). */
+function wibNow() {
+  const d = new Date(Date.now() + 7 * 3600e3);
+  return { date: d.toISOString().slice(0, 10), wday: d.getUTCDay(), min: d.getUTCHours() * 60 + d.getUTCMinutes(), sec: d.getUTCSeconds(), hhmm: `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}` };
+}
+function ago(iso) {
+  if (!iso) return 'belum pernah';
+  const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+  if (s < 10) return 'baru saja';
+  if (s < 60) return `${s} detik lalu`;
+  if (s < 3600) return `${Math.floor(s / 60)} menit lalu`;
+  if (s < 86400) return `${Math.floor(s / 3600)} jam lalu`;
+  return `${Math.floor(s / 86400)} hari lalu`;
+}
+function fmtClock(iso) {
+  const d = new Date(new Date(iso).getTime() + 7 * 3600e3);
+  const today = wibNow().date;
+  const date = d.toISOString().slice(0, 10);
+  const t = `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+  return date === today ? t : `${pad(d.getUTCDate())}/${pad(d.getUTCMonth() + 1)} ${t}`;
+}
+function fmtDate(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const wd = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  return `${DAY[wd]}, ${d}/${m}/${y}`;
+}
+function sha256Hex(buf) {
+  return crypto.subtle.digest('SHA-256', buf).then((h) => [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, '0')).join(''));
+}
+
+/* ---------------------------------------------------------------- API */
+async function api(path, { method = 'POST', body } = {}) {
+  let res;
+  try {
+    res = await fetch(path, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...(S.token ? { Authorization: `Bearer ${S.token}` } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new Error('Tidak ada koneksi internet.');
+  }
+  let json = null;
+  try { json = await res.json(); } catch { /* bukan JSON */ }
+  if (res.status === 401 && S.token && path !== '/api/login') { logout(true); throw new Error('Sesi berakhir. Masukkan PIN lagi.'); }
+  if (!res.ok || !json?.ok) throw new Error(json?.error || `Server membalas ${res.status}`);
+  return json;
+}
+
+/* ---------------------------------------------------------------- login */
+function showLogin(msg) {
+  $('#app').hidden = true;
+  $('#login').hidden = false;
+  const err = $('#loginError');
+  err.hidden = !msg; err.textContent = msg || '';
+  $('#pin').value = '';
+  setTimeout(() => $('#pin').focus(), 50);
+}
+function logout(expired = false) {
+  store.del('bel_token');
+  S.token = null; S.data = null; S.sig = '';
+  previewEl.pause();
+  showLogin(expired ? 'Sesi berakhir. Masukkan PIN lagi.' : '');
+}
+$('#loginForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = e.submitter; btn.disabled = true;
+  try {
+    const r = await api('/api/login', { body: { pin: $('#pin').value } });
+    S.token = r.token; store.set('bel_token', r.token);
+    await enterApp();
+  } catch (err) {
+    const el = $('#loginError'); el.hidden = false; el.textContent = err.message; $('#pin').select();
+  } finally { btn.disabled = false; }
+});
+
+async function enterApp() {
+  $('#login').hidden = true;
+  $('#app').hidden = false;
+  S.tab = store.get('bel_tab') || 'bel';
+  renderTabs();
+  await refresh(true);
+  schedulePoll();
+}
+
+/* ---------------------------------------------------------------- data */
+async function refresh(force = false) {
+  if (!S.token) return;
+  try {
+    const d = await api('/api/state?logs=50', { method: 'GET' });
+    S.offline = false;
+    S.data = d;
+    const { server_time, ...rest } = d;
+    const dev = rest.device ? { ...rest.device, uptime_s: 0 } : null; // detak uptime tidak perlu render ulang
+    const sig = JSON.stringify({ ...rest, device: dev });
+    const typing = view.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName);
+    if ((force || sig !== S.sig) && !(typing && !force) && !sheet.open) { S.sig = sig; render(); }
+    else if (sig !== S.sig) S.sig = sig;
+    renderPill(); renderBanner();
+  } catch (err) {
+    if (!S.token) return;
+    S.offline = true;
+    renderBanner(err.message);
+  }
+}
+let pollTimer;
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  const fast = Date.now() < S.fastUntil;
+  pollTimer = setTimeout(async () => { if (!document.hidden) await refresh(); schedulePoll(); }, fast ? 1500 : 6000);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.token) { refresh(); schedulePoll(); } });
+setInterval(tickNext, 15000);
+
+function renderBanner(offlineMsg) {
+  const b = $('#banner');
+  const d = S.data?.device;
+  if (S.offline) { b.hidden = false; b.className = 'banner banner--bad'; b.textContent = `${offlineMsg || 'Tidak ada koneksi.'} Data yang tampil mungkin belum terbaru.`; return; }
+  if (!d) { b.hidden = false; b.className = 'banner'; b.textContent = 'ESP32 belum pernah terhubung. Nyalakan modul bel dan pastikan Wi-Fi sekolah tersedia.'; return; }
+  if (!d.online) { b.hidden = false; b.className = 'banner banner--bad'; b.textContent = `ESP32 offline sejak ${ago(d.last_seen)}. Jadwal tetap berjalan dari memori modul, tetapi bel manual tidak bisa dikirim.`; return; }
+  b.hidden = true;
+}
+function renderPill() {
+  const d = S.data?.device;
+  const p = $('#devicePill');
+  const on = d?.online;
+  p.innerHTML = `<span class="dot ${on ? 'dot--on' : d ? 'dot--off' : ''}"></span>${on ? 'ESP32 online' : d ? 'ESP32 offline' : 'Belum terhubung'}`;
+}
+
+/* ---------------------------------------------------------------- navigasi */
+const TABS = [['bel', 'Bel', 'bell'], ['jadwal', 'Jadwal', 'cal'], ['suara', 'Suara', 'music'], ['status', 'Status', 'chip']];
+function renderTabs() {
+  document.querySelectorAll('.tabs button').forEach((b, i) => {
+    const [id, label, icon] = TABS[i];
+    b.dataset.tab = id;
+    b.innerHTML = `${ic(icon)}<span>${label}</span>`;
+    b.toggleAttribute('aria-current', S.tab === id);
+    if (S.tab === id) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
+}
+function setTab(t) {
+  if (!TABS.some((x) => x[0] === t)) return;
+  S.tab = t; store.set('bel_tab', t); renderTabs(); render(); window.scrollTo(0, 0); view.focus({ preventScroll: true });
+}
+
+/* ---------------------------------------------------------------- bel berikutnya */
+function profileFor(date, wday) {
+  const c = S.data?.config;
+  return c?.overrides?.[date] || c?.profile_map?.[String(wday)] || 'reguler';
+}
+function nextBell() {
+  if (!S.data) return null;
+  const now = wibNow();
+  for (let add = 0; add < 8; add++) {
+    const t = new Date(Date.now() + 7 * 3600e3 + add * 86400e3);
+    const date = t.toISOString().slice(0, 10);
+    const wday = t.getUTCDay();
+    const profile = profileFor(date, wday);
+    const items = S.data.schedule
+      .filter((e) => e.profile === profile && e.enabled && e.days.includes(wday))
+      .map((e) => ({ e, m: Number(e.time.slice(0, 2)) * 60 + Number(e.time.slice(3)) }))
+      .filter((x) => add > 0 || x.m > now.min || (x.m === now.min && false))
+      .sort((a, b) => a.m - b.m);
+    if (items.length) return { ...items[0], add, profile, wday, until: add * 1440 + items[0].m - now.min };
+  }
+  return null;
+}
+function untilText(mins) {
+  if (mins <= 0) return 'sebentar lagi';
+  if (mins < 60) return `${mins} menit lagi`;
+  if (mins < 1440) { const h = Math.floor(mins / 60), m = mins % 60; return `${h} jam${m ? ` ${m} menit` : ''} lagi`; }
+  return null;
+}
+function nextHTML() {
+  const n = nextBell();
+  if (!n) return `<p class="next__none">Tidak ada bel terjadwal dalam 7 hari ke depan.</p><p class="next__meta muted">Tambahkan jadwal di tab Jadwal.</p>`;
+  const when = n.add === 0 ? untilText(n.until) : n.add === 1 ? 'besok' : DAY[n.wday];
+  const track = n.e.audio_id ? S.data.audio.find((a) => a.id === n.e.audio_id)?.name : null;
+  return `<div class="next__time num">${esc(n.e.time)}</div>
+    <p class="next__meta"><b>${esc(n.e.label || 'Bel')}</b> · ${esc(when)}</p>
+    <p class="next__meta muted">Profil ${esc(PROFILE_NAME[n.profile])} · ${esc(track || 'Nada bawaan')}</p>`;
+}
+function tickNext() { const el = $('#next'); if (el && S.tab === 'bel' && S.data) el.innerHTML = nextHTML(); }
+
+/* ---------------------------------------------------------------- render */
+function render() {
+  if (!S.data) { view.innerHTML = '<p class="muted">Memuat…</p>'; return; }
+  view.innerHTML = { bel: vBel, jadwal: vJadwal, suara: vSuara, status: vStatus }[S.tab]();
+  renderPill(); renderBanner();
+}
+
+/* ---- tab Bel ---- */
+function trackOptions(selected) {
+  const opts = S.data.audio.map((a) => `<option value="${a.id}" ${a.id === selected ? 'selected' : ''}>${esc(a.name)} (track ${a.track_no})</option>`);
+  return `<option value="">Nada bawaan (bunyi beep)</option>${opts.join('')}`;
+}
+const CMD_TEXT = {
+  pending: ['Menunggu ESP32 mengambil perintah…', 'warn'],
+  received: ['ESP32 menerima perintah.', 'ok'],
+  done: ['Selesai dijalankan.', 'ok'],
+  failed: ['ESP32 gagal menjalankan perintah.', 'bad'],
+  expired: ['Tidak diambil ESP32 (offline). Bel TIDAK akan berbunyi.', 'bad'],
+  ignored: ['Diabaikan ESP32.', 'warn'],
+};
+function vBel() {
+  if (!S.data.audio.some((a) => a.id === S.ui.track)) S.ui.track = '';
+  const c = S.data.commands[0];
+  const ct = c && CMD_TEXT[c.status];
+  const playing = S.data.device?.playing;
+  const online = S.data.device?.online;
+  return `<div class="view">
+    <section aria-label="Bel berikutnya">
+      <h2 class="sub" style="margin-bottom:6px">Bel berikutnya</h2>
+      <div id="next">${nextHTML()}</div>
+    </section>
+
+    <section class="control" aria-label="Bel manual">
+      <div class="head"><div><h2 class="h2">Bunyikan sekarang</h2><p class="sub">${online ? 'Perintah dikirim lewat internet ke ESP32.' : 'ESP32 sedang offline, perintah tidak akan terkirim.'}</p></div></div>
+      <div class="fields">
+        <label class="field"><span class="field__label">Suara</span><select id="uiTrack">${trackOptions(S.ui.track)}</select></label>
+        <div class="field"><span class="field__label" id="durLabel">Lama berbunyi</span>
+          <div class="stepper" role="group" aria-labelledby="durLabel">
+            <button type="button" data-action="dur" data-d="-5" aria-label="Kurangi 5 detik">−</button>
+            <output id="durOut" aria-live="polite">${S.ui.duration === 0 ? 'Sekali putar' : S.ui.duration}<small>${S.ui.duration === 0 ? 'sampai lagu selesai' : 'detik'}</small></output>
+            <button type="button" data-action="dur" data-d="5" aria-label="Tambah 5 detik">+</button>
+          </div>
+          <div class="chips dur" style="margin-top:8px">${DURATION_PRESETS.map(([v, l]) => `<button type="button" class="chip" data-action="durset" data-v="${v}" aria-pressed="${S.ui.duration === v}">${l}</button>`).join('')}</div>
+        </div>
+      </div>
+      ${c ? `<div class="cmd" aria-live="polite"><span class="dot ${ct?.[1] === 'ok' ? 'dot--on' : ct?.[1] === 'bad' ? 'dot--off' : ''}" style="margin-top:6px"></span><span><b>${c.type === 'stop' ? 'Perintah STOP' : 'Bunyikan'}</b> · ${fmtClock(c.created_at)}<br>${esc(ct?.[0] || c.status)}${playing ? '<br><b>Sedang berbunyi: ' + esc(S.data.device.playing_label || 'bel') + '</b>' : ''}</span></div>` : ''}
+      <div class="actionbar">
+        <button id="ringBtn" class="ring" type="button" data-action="ring"><svg viewBox="0 0 24 24" aria-hidden="true">${ICON.bell}</svg><span>Bunyikan sekarang</span></button>
+        <button class="stop ${playing ? 'live' : ''}" type="button" data-action="stop">${ic('stop', 'fill')} STOP</button>
+      </div>
+    </section>
+  </div>`;
+}
+
+/* ---- tab Jadwal ---- */
+function vJadwal() {
+  const p = S.profileTab;
+  const list = S.data.schedule.filter((e) => e.profile === p).sort((a, b) => a.time.localeCompare(b.time));
+  const cfg = S.data.config;
+  const today = wibNow();
+  const overrides = Object.entries(cfg.overrides || {}).sort(([a], [b]) => a.localeCompare(b));
+  const rows = list.map((e) => {
+    const track = e.audio_id ? S.data.audio.find((a) => a.id === e.audio_id) : null;
+    const days = [...e.days].length === 6 && !e.days.includes(0) ? 'Senin–Sabtu' : DAY_ORDER.filter((d) => e.days.includes(d)).map((d) => DAY_SHORT[d]).join(' ');
+    return `<li class="row ${e.enabled ? '' : 'row--off'}">
+      <button type="button" class="row__main btn-ghost" style="border:0;background:none;text-align:left;padding:0" data-action="edit" data-id="${e.id}" aria-label="Ubah jadwal ${esc(e.time)} ${esc(e.label)}">
+        <span class="row__time num">${esc(e.time)}</span>
+        <span class="row__title">${esc(e.label || 'Bel')}</span>
+        <span class="row__sub" style="display:block">${esc(days)} · ${esc(track?.name || 'Nada bawaan')} · ${fmtDurationSetting(e.duration_sec)}</span>
+      </button>
+      <label class="switch" title="${e.enabled ? 'Aktif' : 'Nonaktif'}"><input type="checkbox" data-action="toggle" data-id="${e.id}" ${e.enabled ? 'checked' : ''} aria-label="Aktifkan jadwal ${esc(e.time)} ${esc(e.label)}"><span></span></label>
+    </li>`;
+  }).join('');
+
+  return `<div class="view">
+    <section>
+      <div class="head"><div><h2 class="h2">Jadwal bel</h2><p class="sub">Jam memakai waktu WIB, format 24 jam.</p></div></div>
+      <div class="seg" role="group" aria-label="Pilih profil hari">${PROFILES.map(([id, l]) => `<button type="button" data-action="profile" data-p="${id}" aria-pressed="${p === id}">${l}</button>`).join('')}</div>
+      <p class="sub" style="margin:10px 0 4px">${profileUsage(p)}</p>
+      ${list.length ? `<ul class="list">${rows}</ul>` : `<div class="empty"><b>Profil ${esc(PROFILE_NAME[p])} belum punya jadwal.</b>${p === 'libur' ? 'Profil Libur biasanya dibiarkan kosong supaya bel tidak berbunyi.' : 'Tekan "Tambah jadwal" atau salin dari profil lain.'}</div>`}
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px">
+        <button class="btn btn-primary" type="button" data-action="add">${ic('plus')} Tambah jadwal</button>
+        <button class="btn" type="button" data-action="copyprofile">${ic('copy')} Salin dari profil lain</button>
+      </div>
+    </section>
+
+    <section>
+      <div class="head"><div><h2 class="h2">Profil tiap hari</h2><p class="sub">Pilih jadwal yang dipakai pada setiap hari.</p></div></div>
+      <div class="daymap">${DAY_ORDER.map((d) => `<label class="field"><span class="field__label">${DAY[d]}</span><select data-action="daymap" data-d="${d}">${PROFILES.map(([id, l]) => `<option value="${id}" ${cfg.profile_map[String(d)] === id ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`).join('')}</div>
+    </section>
+
+    <section>
+      <div class="head"><div><h2 class="h2">Tanggal khusus</h2><p class="sub">Timpa profil pada satu tanggal, misalnya libur nasional atau ujian.</p></div></div>
+      <form id="ovForm" class="fields" style="grid-template-columns:1fr 1fr auto;align-items:end">
+        <label class="field"><span class="field__label">Tanggal</span><input type="date" id="ovDate" min="${today.date}" value="${today.date}" required></label>
+        <label class="field"><span class="field__label">Profil</span><select id="ovProfile">${PROFILES.map(([id, l]) => `<option value="${id}" ${id === 'libur' ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+        <button class="btn btn-primary" type="submit" style="min-height:48px">Simpan</button>
+      </form>
+      ${overrides.length ? `<ul class="list" style="margin-top:12px">${overrides.map(([d, pr]) => `<li class="row"><div class="row__main"><div class="row__title">${esc(fmtDate(d))}</div><div class="row__sub">Profil ${esc(PROFILE_NAME[pr] || pr)}${d === today.date ? ' · hari ini' : ''}</div></div><button class="icon-btn icon-btn--danger" type="button" data-action="delover" data-date="${d}" aria-label="Hapus tanggal khusus ${esc(d)}">${ic('trash')}</button></li>`).join('')}</ul>` : ''}
+    </section>
+  </div>`;
+}
+function profileUsage(p) {
+  const days = DAY_ORDER.filter((d) => S.data.config.profile_map[String(d)] === p).map((d) => DAY[d]);
+  return days.length ? `Dipakai pada: ${days.join(', ')}.` : 'Belum dipakai pada hari mana pun (kecuali tanggal khusus).';
+}
+
+/* ---- tab Suara ---- */
+function syncBadge(a) {
+  const s = a.sync; const off = !S.data.device?.online;
+  if (s.status === 'stored') return '<span class="badge badge--ok">Tersimpan di ESP32</span>';
+  if (s.status === 'downloading') return `<span class="badge badge--warn">Mengunduh ${s.progress}%</span>`;
+  if (s.status === 'failed') return `<span class="badge badge--bad" title="${esc(s.error || '')}">Gagal${s.error ? ': ' + esc(s.error) : ''}</span>`;
+  return `<span class="badge">${off ? 'Menunggu — ESP32 offline' : 'Menunggu ESP32'}</span>`;
+}
+function vSuara() {
+  const d = S.data.device; const lim = S.data.limits;
+  const libBytes = S.data.audio.reduce((s, a) => s + a.size_bytes, 0);
+  const total = d?.storage_total || 0;
+  const pct = total ? Math.min(100, Math.round((libBytes / total) * 100)) : 0;
+  const rows = S.data.audio.map((a) => `<li class="row">
+      <div class="row__main">
+        <div class="row__title">${esc(a.name)}</div>
+        <div class="row__sub">Track ${a.track_no} · ${a.ext.toUpperCase()} · ${fmtBytes(a.size_bytes)}${a.duration_sec ? ' · ' + fmtDur(a.duration_sec) : ''}</div>
+        <div style="margin-top:6px">${syncBadge(a)}</div>
+        ${a.sync.status === 'downloading' ? `<div class="meter upbar" role="progressbar" aria-valuenow="${a.sync.progress}" aria-valuemin="0" aria-valuemax="100"><i style="width:${a.sync.progress}%"></i></div>` : ''}
+      </div>
+      <div class="row__actions" style="flex-wrap:wrap;justify-content:flex-end">
+        <button class="icon-btn" type="button" data-action="preview" data-id="${a.id}" aria-label="${S.previewing === a.id ? 'Hentikan' : 'Putar'} pratinjau ${esc(a.name)}">${ic(S.previewing === a.id ? 'pause' : 'play', S.previewing === a.id ? '' : 'fill')}</button>
+        <button class="icon-btn" type="button" data-action="rename" data-id="${a.id}" aria-label="Ganti nama ${esc(a.name)}">${ic('edit')}</button>
+        <button class="icon-btn" type="button" data-action="replace" data-id="${a.id}" aria-label="Ganti file ${esc(a.name)}">${ic('swap')}</button>
+        <button class="icon-btn icon-btn--danger" type="button" data-action="delaudio" data-id="${a.id}" aria-label="Hapus ${esc(a.name)}">${ic('trash')}</button>
+      </div>
+    </li>`).join('');
+  const up = S.upload;
+  return `<div class="view">
+    <section>
+      <div class="head"><div><h2 class="h2">Unggah suara atau musik</h2><p class="sub">File .mp3 atau .wav, maksimal ${lim.max_audio_bytes / 1024 / 1024} MB. Setelah terunggah, ESP32 mengunduhnya otomatis ke memorinya.</p></div></div>
+      <form id="upForm" class="drop">
+        <label class="field"><span class="field__label">File</span><input id="upFile" type="file" accept=".mp3,.wav,audio/mpeg,audio/wav,audio/x-wav" required ${up ? 'disabled' : ''}></label>
+        <label class="field"><span class="field__label">Nama nada</span><input id="upName" type="text" maxlength="60" placeholder="contoh: Bel masuk" ${up ? 'disabled' : ''}></label>
+        <button class="btn btn-primary" type="submit" ${up ? 'disabled' : ''}>${ic('up')} Unggah</button>
+        ${up ? `<div aria-live="polite"><div class="row__sub">${esc(up.stage)}${up.pct != null ? ' ' + up.pct + '%' : ''}</div><div class="meter upbar"><i style="width:${up.pct ?? 5}%"></i></div></div>` : ''}
+      </form>
+      <input id="replaceInput" type="file" accept=".mp3,.wav,audio/mpeg,audio/wav,audio/x-wav" hidden>
+    </section>
+
+    <section>
+      <div class="head"><div><h2 class="h2">Pustaka suara</h2><p class="sub">${S.data.audio.length} dari ${lim.max_tracks} nada</p></div></div>
+      ${total ? `<div style="margin-bottom:6px" class="row__sub">Memori ESP32 (${d.storage_kind === 'sd' ? 'kartu microSD' : 'memori internal'}): ${fmtBytes(libBytes)} dipakai pustaka dari ${fmtBytes(total)}</div><div class="meter ${pct > 90 ? 'meter--bad' : pct > 70 ? 'meter--warn' : ''}" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%"></i></div>` : '<p class="row__sub">Kapasitas memori akan tampil setelah ESP32 terhubung.</p>'}
+      ${S.data.audio.length ? `<ul class="list" style="margin-top:12px">${rows}</ul>` : '<div class="empty"><b>Belum ada nada.</b>Unggah file di atas. Selama kosong, bel memakai nada beep bawaan.</div>'}
+    </section>
+  </div>`;
+}
+
+/* ---- tab Status ---- */
+function bars(rssi) {
+  const lvl = rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -78 ? 2 : rssi >= -88 ? 1 : 0;
+  return `<span class="bars" aria-hidden="true">${[5, 8, 12, 16].map((h, i) => `<i class="${i < lvl ? 'on' : ''}" style="height:${h}px"></i>`).join('')}</span>`;
+}
+const SRC = { schedule: 'Jadwal', manual: 'Manual', system: 'Sistem', audio: 'Suara' };
+function vStatus() {
+  const d = S.data.device;
+  const logs = S.data.logs.map((l) => `<div class="log"><time>${esc(fmtClock(l.ts))}</time><div>${esc(l.message || l.event)}<small>${esc(SRC[l.source] || l.source)}</small></div></div>`).join('');
+  const vol = S.data.config.settings.volume;
+  let dev = '<div class="empty"><b>ESP32 belum pernah terhubung.</b>Nyalakan modul, pastikan Wi-Fi dan kunci perangkat sudah benar, lalu tunggu beberapa detik.</div>';
+  if (d) {
+    const drift = d.device_epoch ? Math.round((d.device_epoch - new Date(d.last_seen).getTime() / 1000)) : null;
+    dev = `<dl class="kv">
+      <div><dt>Koneksi</dt><dd><span class="badge ${d.online ? 'badge--ok' : 'badge--bad'}">${d.online ? 'Online' : 'Offline'}</span></dd></div>
+      <div><dt>Terakhir terlihat</dt><dd>${esc(ago(d.last_seen))}</dd></div>
+      <div><dt>Sinyal Wi-Fi</dt><dd>${d.rssi === null ? '–' : bars(d.rssi) + esc(d.ssid || '') + ' (' + d.rssi + ' dBm)'}</dd></div>
+      <div><dt>Alamat IP</dt><dd class="num">${esc(d.ip || '–')}</dd></div>
+      <div><dt>Sinkron jadwal terakhir</dt><dd>${d.last_config_at ? esc(fmtClock(d.last_config_at)) : '–'} ${d.config_synced ? '<span class="badge badge--ok">Terbaru</span>' : '<span class="badge badge--warn">Menunggu</span>'}</dd></div>
+      <div><dt>Jam modul</dt><dd>${d.time_synced ? 'Tersinkron (' + esc((d.time_source || 'ntp').toUpperCase()) + ')' : '<span class="badge badge--bad">Belum tersinkron</span>'}${drift !== null && Math.abs(drift) > 5 && d.online ? ' <span class="badge badge--warn">selisih ' + drift + ' dtk</span>' : ''}</dd></div>
+      <div><dt>Memori</dt><dd>${d.storage_total ? fmtBytes(d.storage_used) + ' / ' + fmtBytes(d.storage_total) + ' (' + (d.storage_kind === 'sd' ? 'microSD' : 'internal') + ')' : '–'}</dd></div>
+      <div><dt>Firmware</dt><dd>${esc(d.fw || '–')}</dd></div>
+      <div><dt>Menyala sejak</dt><dd>${d.uptime_s === null ? '–' : fmtUptime(d.uptime_s)}</dd></div>
+      <div><dt>Pemutar</dt><dd>${d.playing ? '<span class="badge badge--warn">Berbunyi: ' + esc(d.playing_label || '') + '</span>' : 'Diam'}</dd></div>
+    </dl>`;
+  }
+  return `<div class="view">
+    <section><div class="head"><div><h2 class="h2">Perangkat ESP32</h2></div></div>${dev}</section>
+    <section>
+      <div class="head"><div><h2 class="h2">Volume</h2><p class="sub">Berlaku untuk semua bel. Disimpan di modul setelah sinkronisasi.</p></div><b class="num" id="volOut">${vol}%</b></div>
+      <input id="vol" type="range" min="0" max="100" step="5" value="${vol}" aria-labelledby="volOut" style="width:100%;accent-color:var(--brass-deep);height:32px">
+    </section>
+    <section>
+      <div class="head"><div><h2 class="h2">Riwayat bel</h2><p class="sub">50 kejadian terakhir (waktu WIB).</p></div></div>
+      ${logs ? `<div style="border-top:1px solid var(--line)">${logs}</div>` : '<div class="empty"><b>Belum ada riwayat.</b>Kejadian bel dan unggahan suara akan muncul di sini.</div>'}
+    </section>
+    <section><button class="btn btn-block" type="button" data-action="logout">Keluar</button></section>
+  </div>`;
+}
+function fmtUptime(s) { const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60); return d ? `${d} hari ${h} jam` : h ? `${h} jam ${m} menit` : `${m} menit`; }
+
+/* ---------------------------------------------------------------- dialog */
+function openSheet(html) { sheet.innerHTML = `<div class="sheet__body">${html}</div>`; if (!sheet.open) sheet.showModal(); const f = sheet.querySelector('input,select,button'); f?.focus({ preventScroll: true }); }
+function closeSheet() { if (sheet.open) sheet.close(); }
+sheet.addEventListener('click', (e) => { if (e.target === sheet) closeSheet(); });
+sheet.addEventListener('close', () => { sheet.innerHTML = ''; if (S.data) refresh(true); });
+
+function confirmSheet(title, text, okLabel) {
+  return new Promise((resolve) => {
+    openSheet(`<h2>${esc(title)}</h2><p>${esc(text)}</p><div class="sheet__actions"><button class="btn" type="button" value="no">Batal</button><button class="btn btn-danger" type="button" value="yes">${esc(okLabel)}</button></div>`);
+    const done = (v) => { sheet.onclick = null; closeSheet(); resolve(v); };
+    sheet.querySelector('[value="no"]').onclick = () => done(false);
+    sheet.querySelector('[value="yes"]').onclick = () => done(true);
+    sheet.addEventListener('close', () => resolve(false), { once: true });
+  });
+}
+
+function entrySheet(entry) {
+  const e = entry || { profile: S.profileTab, label: '', time: '07:00', days: [1, 2, 3, 4, 5, 6], enabled: true, audio_id: null, duration_sec: 10 };
+  const [hh, mm] = e.time.split(':');
+  const hours = Array.from({ length: 24 }, (_, i) => `<option ${pad(i) === hh ? 'selected' : ''}>${pad(i)}</option>`).join('');
+  const mins = Array.from({ length: 60 }, (_, i) => `<option ${pad(i) === mm ? 'selected' : ''}>${pad(i)}</option>`).join('');
+  openSheet(`<h2>${entry ? 'Ubah jadwal' : 'Tambah jadwal'} · ${esc(PROFILE_NAME[e.profile])}</h2>
+    <form id="entryForm" class="fields">
+      <div class="field"><span class="field__label" id="tLabel">Jam (WIB, 24 jam)</span><div class="timepick" role="group" aria-labelledby="tLabel"><select id="eH" aria-label="Jam">${hours}</select><b>:</b><select id="eM" aria-label="Menit">${mins}</select></div></div>
+      <label class="field"><span class="field__label">Keterangan</span><input id="eLabel" type="text" maxlength="40" placeholder="contoh: Bel masuk" value="${esc(e.label)}"></label>
+      <div class="field"><span class="field__label" id="dLabel">Hari berlaku</span><div class="chips" role="group" aria-labelledby="dLabel">${DAY_ORDER.map((d) => `<button type="button" class="chip" role="checkbox" data-day="${d}" aria-checked="${e.days.includes(d)}">${DAY_SHORT[d]}</button>`).join('')}</div></div>
+      <label class="field"><span class="field__label">Suara</span><select id="eTrack">${trackOptions(e.audio_id)}</select></label>
+      <div class="field"><span class="field__label" id="eDurL">Lama berbunyi</span>
+        <div class="stepper" role="group" aria-labelledby="eDurL"><button type="button" id="eDm" aria-label="Kurangi 5 detik">−</button><output id="eDur" data-v="${e.duration_sec}">${e.duration_sec === 0 ? 'Sekali putar' : e.duration_sec}<small>${e.duration_sec === 0 ? 'sampai lagu selesai' : 'detik'}</small></output><button type="button" id="eDp" aria-label="Tambah 5 detik">+</button></div>
+        <div class="chips" style="margin-top:8px">${DURATION_PRESETS.map(([v, l]) => `<button type="button" class="chip" data-dv="${v}">${l}</button>`).join('')}</div></div>
+      <label style="display:flex;align-items:center;gap:12px"><span class="switch"><input id="eOn" type="checkbox" ${e.enabled ? 'checked' : ''}><span></span></span><b>Aktif</b></label>
+      <p id="eErr" class="error" role="alert" hidden></p>
+      <div class="sheet__actions">${entry ? `<button class="btn btn-ghost grow" type="button" id="eDel" style="color:var(--red)">${ic('trash')} Hapus</button>` : ''}<button class="btn" type="button" id="eCancel">Batal</button><button class="btn btn-primary" type="submit">Simpan</button></div>
+    </form>`);
+  const dur = $('#eDur', sheet);
+  const setDur = (v) => { v = Math.max(0, Math.min(600, v)); dur.dataset.v = v; dur.innerHTML = `${v === 0 ? 'Sekali putar' : v}<small>${v === 0 ? 'sampai lagu selesai' : 'detik'}</small>`; };
+  $('#eDm', sheet).onclick = () => setDur(Number(dur.dataset.v) - 5);
+  $('#eDp', sheet).onclick = () => setDur(Number(dur.dataset.v) + 5);
+  sheet.querySelectorAll('[data-dv]').forEach((b) => (b.onclick = () => setDur(Number(b.dataset.dv))));
+  sheet.querySelectorAll('[data-day]').forEach((b) => (b.onclick = () => b.setAttribute('aria-checked', b.getAttribute('aria-checked') !== 'true')));
+  $('#eCancel', sheet).onclick = closeSheet;
+  if (entry) $('#eDel', sheet).onclick = async () => {
+    if (!(await confirmSheet('Hapus jadwal?', `Jadwal ${e.time} ${e.label || ''} akan dihapus.`, 'Hapus'))) return;
+    try { await api('/api/schedule', { body: { op: 'delete', id: entry.id } }); toast('Jadwal dihapus'); } catch (err) { toast(err.message, 'bad'); }
+  };
+  $('#entryForm', sheet).onsubmit = async (ev) => {
+    ev.preventDefault();
+    const days = [...sheet.querySelectorAll('[data-day][aria-checked="true"]')].map((b) => Number(b.dataset.day));
+    const err = $('#eErr', sheet);
+    if (!days.length) { err.hidden = false; err.textContent = 'Pilih minimal satu hari.'; return; }
+    const payload = { id: entry?.id, profile: e.profile, label: $('#eLabel', sheet).value, time: `${$('#eH', sheet).value}:${$('#eM', sheet).value}`, days, enabled: $('#eOn', sheet).checked, audio_id: $('#eTrack', sheet).value || null, duration_sec: Number(dur.dataset.v) };
+    try { await api('/api/schedule', { body: { op: 'upsert', entry: payload } }); closeSheet(); toast('Jadwal disimpan'); } catch (e2) { err.hidden = false; err.textContent = e2.message; }
+  };
+}
+
+function copySheet() {
+  const others = PROFILES.filter(([id]) => id !== S.profileTab);
+  openSheet(`<h2>Salin jadwal ke profil ${esc(PROFILE_NAME[S.profileTab])}</h2>
+    <form id="copyForm" class="fields">
+      <label class="field"><span class="field__label">Salin dari</span><select id="cFrom">${others.map(([id, l]) => `<option value="${id}">${l}</option>`).join('')}</select></label>
+      <label style="display:flex;align-items:center;gap:12px"><span class="switch"><input id="cReplace" type="checkbox" checked><span></span></span><b>Ganti jadwal yang ada</b></label>
+      <p class="sub">Bila dimatikan, hasil salinan ditambahkan ke jadwal yang sudah ada.</p>
+      <p id="cErr" class="error" role="alert" hidden></p>
+      <div class="sheet__actions"><button class="btn" type="button" id="cCancel">Batal</button><button class="btn btn-primary" type="submit">Salin</button></div>
+    </form>`);
+  $('#cCancel', sheet).onclick = closeSheet;
+  $('#copyForm', sheet).onsubmit = async (ev) => {
+    ev.preventDefault();
+    try { const r = await api('/api/schedule', { body: { op: 'copy_profile', from: $('#cFrom', sheet).value, to: S.profileTab, replace: $('#cReplace', sheet).checked } }); closeSheet(); toast(`${r.copied} jadwal disalin`); }
+    catch (err) { const el = $('#cErr', sheet); el.hidden = false; el.textContent = err.message; }
+  };
+}
+
+function renameSheet(a) {
+  openSheet(`<h2>Ganti nama nada</h2><form id="rnForm" class="fields"><label class="field"><span class="field__label">Nama nada</span><input id="rnName" type="text" maxlength="60" value="${esc(a.name)}" required></label><p id="rnErr" class="error" role="alert" hidden></p><div class="sheet__actions"><button class="btn" type="button" id="rnCancel">Batal</button><button class="btn btn-primary" type="submit">Simpan</button></div></form>`);
+  $('#rnCancel', sheet).onclick = closeSheet;
+  $('#rnForm', sheet).onsubmit = async (ev) => {
+    ev.preventDefault();
+    try { await api('/api/audio', { body: { op: 'rename', id: a.id, name: $('#rnName', sheet).value } }); closeSheet(); toast('Nama disimpan'); }
+    catch (err) { const el = $('#rnErr', sheet); el.hidden = false; el.textContent = err.message; }
+  };
+}
+
+/* ---------------------------------------------------------------- unggah audio */
+function probeDuration(file) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file); const a = new Audio();
+    const done = (v) => { URL.revokeObjectURL(url); resolve(v); };
+    a.preload = 'metadata'; a.onloadedmetadata = () => done(Number.isFinite(a.duration) ? a.duration : null); a.onerror = () => done(null);
+    setTimeout(() => done(null), 6000); a.src = url;
+  });
+}
+function putToSignedUrl(url, file, onPct) {
+  return new Promise((resolve, reject) => {
+    const form = new FormData();
+    form.append('cacheControl', '3600');
+    form.append('', file); // format yang dipakai Supabase Storage untuk signed upload
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', url);
+    xhr.setRequestHeader('x-upsert', 'false');
+    xhr.upload.onprogress = (e) => e.lengthComputable && onPct(Math.round((e.loaded / e.total) * 100));
+    xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error(`Unggahan ditolak penyimpanan (${xhr.status})`)));
+    xhr.onerror = () => reject(new Error('Koneksi terputus saat mengunggah.'));
+    xhr.send(form);
+  });
+}
+async function uploadAudio(file, name, replaceId) {
+  const max = S.data.limits.max_audio_bytes;
+  if (!/\.(mp3|wav)$/i.test(file.name)) return toast('Hanya file .mp3 atau .wav', 'bad');
+  if (file.size > max) return toast(`File terlalu besar (maks ${max / 1024 / 1024} MB)`, 'bad');
+  if (!file.size) return toast('File kosong', 'bad');
+  const set = (stage, pct = null) => { S.upload = { stage, pct }; if (S.tab === 'suara') render(); };
+  try {
+    set('Memeriksa file…');
+    const [hash, duration] = await Promise.all([file.arrayBuffer().then(sha256Hex), probeDuration(file)]);
+    set('Menyiapkan unggahan…');
+    const init = await api('/api/audio', { body: { op: 'init', file_name: file.name, size: file.size, sha256: hash, name: name || undefined, duration_sec: duration ?? undefined, replace_id: replaceId || undefined } });
+    set('Mengunggah', 0);
+    await putToSignedUrl(init.upload_url, file, (p) => { S.upload = { stage: 'Mengunggah', pct: p }; const bar = view.querySelector('.upbar i'); if (bar) bar.style.width = p + '%'; });
+    set('Menyimpan…');
+    await api('/api/audio', { body: { op: 'confirm', id: init.id } });
+    toast('Terunggah. ESP32 akan mengunduhnya otomatis.');
+    S.fastUntil = Date.now() + 120000; schedulePoll();
+  } catch (err) { toast(err.message, 'bad'); }
+  finally { S.upload = null; await refresh(true); }
+}
+
+/* ---------------------------------------------------------------- aksi */
+async function sendCommand(body, okMsg) {
+  try {
+    const r = await api('/api/command', { body });
+    toast(r.device_online ? okMsg : 'Perintah terkirim, tetapi ESP32 offline. Bel tidak akan berbunyi.', r.device_online ? '' : 'warn');
+    S.fastUntil = Date.now() + 25000; schedulePoll(); await refresh(true);
+  } catch (err) { toast(err.message, 'bad'); }
+}
+
+document.addEventListener('click', async (e) => {
+  const el = e.target.closest('[data-action]');
+  if (!el || el.tagName === 'SELECT' || el.type === 'checkbox') return;
+  const a = el.dataset.action; const id = el.dataset.id;
+  switch (a) {
+    case 'tab': return setTab(el.dataset.tab);
+    case 'dur': S.ui.duration = Math.max(0, Math.min(600, S.ui.duration + Number(el.dataset.d))); return render();
+    case 'durset': S.ui.duration = Number(el.dataset.v); return render();
+    case 'ring': {
+      el.classList.add('go'); setTimeout(() => el.classList.remove('go'), 900);
+      const name = S.ui.track ? S.data.audio.find((x) => x.id === S.ui.track)?.name : 'nada bawaan';
+      return sendCommand({ type: 'ring', audio_id: S.ui.track || null, duration_sec: S.ui.duration }, `Perintah dikirim: ${name}`);
+    }
+    case 'stop': return sendCommand({ type: 'stop' }, 'Perintah STOP dikirim');
+    case 'profile': S.profileTab = el.dataset.p; return render();
+    case 'add': return entrySheet(null);
+    case 'edit': return entrySheet(S.data.schedule.find((x) => x.id === id));
+    case 'copyprofile': return copySheet();
+    case 'delover':
+      try { await api('/api/schedule', { body: { op: 'set_override', date: el.dataset.date, profile: null } }); toast('Tanggal khusus dihapus'); await refresh(true); } catch (err) { toast(err.message, 'bad'); }
+      return;
+    case 'rename': return renameSheet(S.data.audio.find((x) => x.id === id));
+    case 'replace': S.replaceId = id; return $('#replaceInput').click();
+    case 'delaudio': {
+      const au = S.data.audio.find((x) => x.id === id);
+      const used = S.data.schedule.filter((s) => s.audio_id === id).length;
+      if (!(await confirmSheet(`Hapus "${au.name}"?`, used ? `${used} jadwal yang memakai nada ini akan beralih ke nada bawaan. File juga dihapus dari memori ESP32.` : 'File juga akan dihapus dari memori ESP32.', 'Hapus'))) return;
+      try { await api('/api/audio', { body: { op: 'delete', id } }); if (S.previewing === id) { previewEl.pause(); S.previewing = null; } toast('Nada dihapus'); await refresh(true); } catch (err) { toast(err.message, 'bad'); }
+      return;
+    }
+    case 'preview': {
+      if (S.previewing === id) { previewEl.pause(); S.previewing = null; return render(); }
+      try { const r = await api('/api/audio', { body: { op: 'preview', id } }); previewEl.src = r.url; await previewEl.play(); S.previewing = id; render(); }
+      catch (err) { toast(err.message || 'Tidak bisa memutar pratinjau', 'bad'); }
+      return;
+    }
+    case 'logout': return logout();
+  }
+});
+previewEl.addEventListener('ended', () => { S.previewing = null; if (S.tab === 'suara') render(); });
+
+document.addEventListener('change', async (e) => {
+  const el = e.target;
+  if (el.id === 'uiTrack') { S.ui.track = el.value; return; }
+  if (el.id === 'replaceInput') {
+    const f = el.files[0]; el.value = '';
+    if (f && S.replaceId) { const old = S.data.audio.find((x) => x.id === S.replaceId); S.fastUntil = 0; await uploadAudio(f, old?.name, S.replaceId); }
+    return;
+  }
+  if (el.dataset.action === 'toggle') {
+    const row = S.data.schedule.find((x) => x.id === el.dataset.id);
+    try { await api('/api/schedule', { body: { op: 'upsert', entry: { ...row, enabled: el.checked } } }); toast(el.checked ? 'Jadwal aktif' : 'Jadwal dinonaktifkan'); }
+    catch (err) { toast(err.message, 'bad'); el.checked = !el.checked; }
+    return refresh(true);
+  }
+  if (el.dataset.action === 'daymap') {
+    const map = { ...S.data.config.profile_map, [el.dataset.d]: el.value };
+    try { await api('/api/schedule', { body: { op: 'set_profile_map', map } }); toast(`${DAY[el.dataset.d]}: profil ${PROFILE_NAME[el.value]}`); } catch (err) { toast(err.message, 'bad'); }
+    return refresh(true);
+  }
+  if (el.id === 'vol') {
+    try { await api('/api/schedule', { body: { op: 'set_settings', volume: Number(el.value) } }); toast(`Volume ${el.value}%`); } catch (err) { toast(err.message, 'bad'); }
+    return refresh(true);
+  }
+});
+document.addEventListener('input', (e) => { if (e.target.id === 'vol') $('#volOut').textContent = e.target.value + '%'; });
+
+document.addEventListener('submit', async (e) => {
+  if (e.target.id === 'upForm') {
+    e.preventDefault();
+    const f = $('#upFile').files[0]; if (!f) return;
+    await uploadAudio(f, $('#upName').value.trim());
+  } else if (e.target.id === 'ovForm') {
+    e.preventDefault();
+    try { await api('/api/schedule', { body: { op: 'set_override', date: $('#ovDate').value, profile: $('#ovProfile').value } }); toast('Tanggal khusus disimpan'); await refresh(true); } catch (err) { toast(err.message, 'bad'); }
+  }
+});
+
+/* ---------------------------------------------------------------- mulai */
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+(async function boot() {
+  S.token = store.get('bel_token');
+  if (!S.token) return showLogin();
+  try { await api('/api/login', { method: 'GET' }); await enterApp(); }
+  catch (err) { if (S.token) { /* jaringan mati: tetap buka dengan token tersimpan */ await enterApp(); } else showLogin(); }
+})();

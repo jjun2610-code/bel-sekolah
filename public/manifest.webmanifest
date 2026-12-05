@@ -1,0 +1,17 @@
+{
+  "name": "Bel Sekolah Otomatis",
+  "short_name": "Bel Sekolah",
+  "description": "Atur bel, jadwal, dan nada bel sekolah dari HP.",
+  "lang": "id",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0E1A2C",
+  "theme_color": "#0E1A2C",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

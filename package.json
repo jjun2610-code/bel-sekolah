@@ -1,0 +1,17 @@
+{
+  "name": "bel-sekolah-otomatis",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Bel sekolah otomatis: PWA admin (Vercel) + Supabase + firmware ESP32",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "vercel dev",
+    "test": "node --test tests/api.test.mjs"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.45.0"
+  }
+}
