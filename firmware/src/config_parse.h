@@ -4,10 +4,12 @@
 #include <algorithm>
 #include "shared.h"
 
-inline bool parseConfig(const JsonDocument& d, bell::Schedule& sc, std::vector<AudioItem>& lib, int& volume) {
+inline bool parseConfig(const JsonDocument& d, bell::Schedule& sc, std::vector<AudioItem>& lib, int& volume, bool& autoMode) {
   if (!d["bell_schedule"].is<JsonObject>()) return false;
   sc = bell::Schedule();
   sc.version = d["config_version"] | 0;
+  // mode "manual" mematikan jadwal otomatis; selain itu (termasuk konfigurasi lama) dianggap otomatis
+  autoMode = strcmp(d["settings"]["mode"] | "auto", "manual") != 0;
   volume = d["settings"]["volume"] | 80;
   if (volume < 0) volume = 0;
   if (volume > 100) volume = 100;

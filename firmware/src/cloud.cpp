@@ -49,12 +49,14 @@ static bool applyConfig(const JsonDocument& doc, const String& raw, bool persist
   bell::Schedule sc;
   std::vector<AudioItem> lib;
   int vol = 80;
-  if (!parseConfig(doc, sc, lib, vol)) { LOGF("konfigurasi tidak valid, diabaikan"); return false; }
+  bool autoMode = true;
+  if (!parseConfig(doc, sc, lib, vol, autoMode)) { LOGF("konfigurasi tidak valid, diabaikan"); return false; }
   {
     std::lock_guard<std::mutex> lk(G.m);
     G.schedule = std::move(sc);
     G.library = lib;
     G.volume = vol;
+    G.autoMode = autoMode;
     G.version = doc["config_version"] | 0;
     if (persist) G.configApplied = true;
   }
@@ -62,7 +64,7 @@ static bool applyConfig(const JsonDocument& doc, const String& raw, bool persist
     if (!gSt->saveConfig(raw)) LOGF("gagal menyimpan konfigurasi cadangan");
     gNeedPrune = true;  // berkas yatim dihapus oleh syncAudio() saat pemutar diam
   }
-  LOGF("konfigurasi v%d diterapkan: %u jadwal, %u nada, volume %d", G.version, (unsigned)G.schedule.entries.size(), (unsigned)lib.size(), vol);
+  LOGF("konfigurasi v%d diterapkan: %u jadwal, %u nada, volume %d, mode %s", G.version, (unsigned)G.schedule.entries.size(), (unsigned)lib.size(), vol, autoMode ? "otomatis" : "manual");
   return true;
 }
 

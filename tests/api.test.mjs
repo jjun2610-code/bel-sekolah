@@ -185,6 +185,18 @@ test('jadwal: tambah, ubah, hapus, salin profil, profil per hari, override, volu
   assert.equal((await call(schedule, { headers: H, body: { op: 'set_settings', volume: 120 } })).code, 400);
   assert.equal((await call(schedule, { headers: H, body: { op: 'set_settings', volume: 55 } })).body.settings.volume, 55);
 
+  // mode otomatis/manual: nilai tidak valid ditolak, volume tidak menghapus mode
+  assert.equal((await call(schedule, { headers: H, body: { op: 'set_settings', mode: 'asal' } })).code, 400);
+  assert.equal((await call(schedule, { headers: H, body: { op: 'set_settings' } })).code, 400);
+  const m = await call(schedule, { headers: H, body: { op: 'set_settings', mode: 'manual' } });
+  assert.equal(m.body.settings.mode, 'manual');
+  assert.equal(m.body.settings.volume, 55);
+  await call(schedule, { headers: H, body: { op: 'set_settings', volume: 60 } });
+  assert.equal(db.tables.bell_config[0].settings.mode, 'manual');
+  const cfgM = await call(devConfig, { method: 'GET', headers: devH() });
+  assert.equal(cfgM.body.settings.mode, 'manual');
+  await call(schedule, { headers: H, body: { op: 'set_settings', mode: 'auto' } });
+
   await call(schedule, { headers: H, body: { op: 'delete', id } });
   assert.equal(db.tables.bell_schedule.length, 1);
 });

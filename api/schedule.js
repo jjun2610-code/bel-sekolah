@@ -18,7 +18,9 @@ async function assertAudioReady(db, id) {
 //   copy_profile  { from, to, replace }
 //   set_profile_map { map: { "0": "libur", ..., "6": "reguler" } }
 //   set_override  { date: "YYYY-MM-DD", profile: "libur" | null }
-//   set_settings  { volume: 0-100 }
+//   set_settings  { volume?: 0-100, mode?: 'auto' | 'manual' }
+//                 auto   = ESP32 membunyikan bel sesuai jadwal
+//                 manual = jadwal dimatikan; bel hanya berbunyi dari tombol di aplikasi
 export default api({ methods: ['POST'], auth: 'admin' }, async ({ db, body }) => {
   switch (body.op) {
     case 'upsert': {
@@ -78,10 +80,21 @@ export default api({ methods: ['POST'], auth: 'admin' }, async ({ db, body }) =>
     }
 
     case 'set_settings': {
-      const vol = Number(body.volume);
-      if (!Number.isInteger(vol) || vol < 0 || vol > 100) throw new HttpError(400, 'Volume harus 0–100');
+      const hasVol = body.volume !== undefined;
+      const hasMode = body.mode !== undefined;
+      if (!hasVol && !hasMode) throw new HttpError(400, 'Tidak ada pengaturan yang diubah');
+      const next = {};
+      if (hasVol) {
+        const vol = Number(body.volume);
+        if (!Number.isInteger(vol) || vol < 0 || vol > 100) throw new HttpError(400, 'Volume harus 0–100');
+        next.volume = vol;
+      }
+      if (hasMode) {
+        if (body.mode !== 'auto' && body.mode !== 'manual') throw new HttpError(400, 'Mode harus "auto" atau "manual"');
+        next.mode = body.mode;
+      }
       const cfg = must(await db.from('bell_config').select('settings').eq('id', 1).single());
-      const settings = { ...cfg.settings, volume: vol };
+      const settings = { ...cfg.settings, ...next };
       must(await db.from('bell_config').update({ settings }).eq('id', 1));
       return { settings };
     }

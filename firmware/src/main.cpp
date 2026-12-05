@@ -113,8 +113,10 @@ static void runSchedule() {
   bool fire = false;
   {
     std::lock_guard<std::mutex> lk(G.m);
+    // check() tetap dipanggil di mode manual supaya menit yang lewat tercatat dan tidak
+    // berbunyi terlambat saat mode dikembalikan ke otomatis
     const bell::Entry* e = scheduler.check(G.schedule, t, prev);
-    if (e) {
+    if (e && G.autoMode) {
       fire = true;
       audioId = e->audioId.c_str();
       label = e->label.length() ? e->label.c_str() : "Bel";

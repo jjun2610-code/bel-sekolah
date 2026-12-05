@@ -23,7 +23,8 @@ struct Shared {
   bell::Schedule schedule;
   std::vector<AudioItem> library;
   int volume = 80;
-  int version = 0;             // versi konfigurasi yang sedang dipakai
+  bool autoMode = true;        // false = mode manual: jadwal tidak membunyikan bel
+  int version = 0;            // versi konfigurasi yang sedang dipakai
   bool configApplied = false;  // dilaporkan sekali setelah konfigurasi baru diterapkan
   bool forceConfig = false;    // paksa ambil ulang (mis. URL unduhan kedaluwarsa)
   std::vector<Event> events;
