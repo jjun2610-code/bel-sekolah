@@ -289,7 +289,7 @@ function vBel() {
         <button type="button" class="chip" data-action="outesp" aria-pressed="${espOn()}">ESP32 (speaker sekolah)</button>
         <button type="button" class="chip" data-action="outlocal" aria-pressed="${local.on}">Laptop/HP ini</button>
       </div>
-      <p class="sub" style="margin-top:8px">${!espOn() && !local.on ? 'Belum ada tempat bunyi yang dipilih. Bel tidak akan berbunyi.' : local.on ? 'Jadwal juga dibunyikan di perangkat ini selama halaman ini tetap terbuka dan layar tidak tidur.' : espOn() ? 'Bel berbunyi lewat speaker ESP32.' : 'Suara hanya keluar dari perangkat ini.'}</p>
+      <p class="sub" style="margin-top:8px">${!espOn() && !local.on ? 'Belum ada tempat bunyi yang dipilih. Bel tidak akan berbunyi.' : local.on ? `Siaga di perangkat ini: jadwal berbunyi selama halaman ini terbuka. ${wake ? 'Layar ditahan tetap menyala, colokkan charger.' : 'Atur waktu layar HP agar tidak mati sendiri, dan colokkan charger.'}` : espOn() ? 'Bel berbunyi lewat speaker ESP32.' : 'Suara hanya keluar dari perangkat ini.'}</p>
     </section>
 
     <section aria-label="Bel berikutnya">
@@ -687,6 +687,22 @@ function localSchedule() {
 }
 setInterval(localSchedule, 1000);
 
+// Tahan layar tetap menyala selama HP dipakai sebagai bel, supaya halaman tidak ditidurkan Android.
+let wake = null, wakeTried = 0;
+async function holdAwake() {
+  if (!local.on || wake || !('wakeLock' in navigator) || document.visibilityState !== 'visible') return;
+  if (Date.now() - wakeTried < 20000) return;
+  wakeTried = Date.now();
+  try {
+    wake = await navigator.wakeLock.request('screen');
+    wake.addEventListener('release', () => { wake = null; });
+    if (S.data && S.tab === 'bel') render();
+  } catch { wake = null; }
+}
+function releaseAwake() { try { wake?.release(); } catch {} wake = null; }
+setInterval(holdAwake, 5000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { wakeTried = 0; holdAwake(); } });
+
 /* ---------------------------------------------------------------- aksi */
 async function sendCommand(body, okMsg) {
   try {
@@ -731,8 +747,8 @@ document.addEventListener('click', async (e) => {
     }
     case 'outlocal': {
       local.on = !local.on; store.set('bel_local', local.on ? '1' : '0');
-      if (local.on) { getCtx(); beepOnce(); toast('Suara perangkat ini aktif. Jaga halaman ini tetap terbuka.'); }
-      else { stopLocal(); toast('Suara perangkat ini dimatikan'); }
+      if (local.on) { getCtx(); beepOnce(); wakeTried = 0; holdAwake(); toast('Suara perangkat ini aktif. Jaga halaman ini tetap terbuka.'); }
+      else { stopLocal(); releaseAwake(); toast('Suara perangkat ini dimatikan'); }
       return render();
     }
     case 'profile': S.profileTab = el.dataset.p; return render();
