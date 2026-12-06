@@ -14,11 +14,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
+        id: java
         with:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@v3
+        id: sdk
       - uses: gradle/actions/setup-gradle@v4
+        id: gradle
         with:
           gradle-version: '8.9'
       - name: Build debug APK
@@ -36,7 +39,7 @@ jobs:
       - name: Publish build log on failure
         if: failure()
         run: |
-          { echo '```'; grep -E "^e: |error:|FAILED|What went wrong|Execution failed|Unresolved|AAPT" -A3 build.log | head -c 6000; echo; echo '--- tail ---'; tail -n 40 build.log | head -c 4000; echo '```'; } > fail.md
+          { echo "steps: java=${{ steps.java.outcome }} sdk=${{ steps.sdk.outcome }} gradle=${{ steps.gradle.outcome }} build=${{ steps.build.outcome }}"; echo '```'; [ -f build.log ] || echo 'build.log tidak ada'; grep -E "^e: |error:|FAILED|What went wrong|Execution failed|Unresolved|AAPT" -A3 build.log | head -c 6000 || true; echo; echo '--- tail ---'; tail -n 40 build.log 2>/dev/null | head -c 4000; echo '```'; } > fail.md
           gh release delete build-failed --cleanup-tag --yes || true
           gh release create build-failed --prerelease --title "build-failed ${GITHUB_SHA::7}" --notes-file fail.md
         env:
