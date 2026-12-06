@@ -316,6 +316,7 @@ function vBel() {
         <button class="stop ${playing ? 'live' : ''}" type="button" data-action="stop">${ic('stop', 'fill')} STOP</button>
       </div>
     </section>
+    ${installEvt ? vInstall() : ''}
   </div>`;
 }
 
@@ -456,8 +457,25 @@ function vStatus() {
       <div class="head"><div><h2 class="h2">Riwayat bel</h2><p class="sub">50 kejadian terakhir (waktu WIB).</p></div></div>
       ${logs ? `<div style="border-top:1px solid var(--line)">${logs}</div>` : '<div class="empty"><b>Belum ada riwayat.</b>Kejadian bel dan unggahan suara akan muncul di sini.</div>'}
     </section>
+    ${vInstall()}
     <section><button class="btn btn-block" type="button" data-action="logout">Keluar</button></section>
   </div>`;
+}
+
+/* ---- pasang sebagai aplikasi ---- */
+let installEvt = null;
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; if (S.data) render(); });
+window.addEventListener('appinstalled', () => { installEvt = null; toast('Aplikasi terpasang'); if (S.data) render(); });
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+function vInstall() {
+  if (isStandalone()) return '';
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  const body = installEvt
+    ? '<button class="btn btn-primary btn-block" type="button" data-action="install">Pasang aplikasi</button>'
+    : ios
+      ? '<p class="sub">Ketuk tombol Bagikan (kotak dengan panah ke atas) di Safari, lalu pilih <b>Tambah ke Layar Utama</b>.</p>'
+      : '<p class="sub">Buka menu browser (titik tiga di pojok kanan atas), lalu pilih <b>Pasang aplikasi</b> atau <b>Tambahkan ke layar utama</b>.</p>';
+  return `<section><div class="head"><div><h2 class="h2">Pasang aplikasi</h2><p class="sub">Punya ikon sendiri dan terbuka di jendela sendiri, tanpa membuka browser.</p></div></div>${body}</section>`;
 }
 function fmtUptime(s) { const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60); return d ? `${d} hari ${h} jam` : h ? `${h} jam ${m} menit` : `${m} menit`; }
 
@@ -698,6 +716,12 @@ document.addEventListener('click', async (e) => {
       stopLocal();
       if (espOn()) return sendCommand({ type: 'stop' }, 'Perintah STOP dikirim');
       return toast('Dihentikan');
+    case 'install': {
+      const ev = installEvt; if (!ev) return;
+      ev.prompt();
+      try { await ev.userChoice; } catch {}
+      installEvt = null; return render();
+    }
     case 'outesp': {
       try {
         await api('/api/schedule', { body: { op: 'set_settings', esp_output: !espOn() } });
