@@ -289,7 +289,7 @@ function vBel() {
         <button type="button" class="chip" data-action="outesp" aria-pressed="${espOn()}">ESP32 (speaker sekolah)</button>
         <button type="button" class="chip" data-action="outlocal" aria-pressed="${local.on}">Laptop/HP ini</button>
       </div>
-      <p class="sub" style="margin-top:8px">${!espOn() && !local.on ? 'Belum ada tempat bunyi yang dipilih. Bel tidak akan berbunyi.' : local.on ? `Siaga di perangkat ini: jadwal berbunyi selama halaman ini terbuka. ${wake ? 'Layar ditahan tetap menyala, colokkan charger.' : 'Atur waktu layar HP agar tidak mati sendiri, dan colokkan charger.'}` : espOn() ? 'Bel berbunyi lewat speaker ESP32.' : 'Suara hanya keluar dari perangkat ini.'}</p>
+      <p class="sub" style="margin-top:8px">${!espOn() && !local.on ? 'Belum ada tempat bunyi yang dipilih. Bel tidak akan berbunyi.' : local.on ? `Siaga di perangkat ini. Boleh pindah ke aplikasi lain, tetapi jangan tutup aplikasi ini dari daftar aplikasi. ${wake ? 'Layar ditahan menyala, colokkan charger.' : 'Colokkan charger dan atur layar agar tidak mati sendiri.'}` : espOn() ? 'Bel berbunyi lewat speaker ESP32.' : 'Suara hanya keluar dari perangkat ini.'}</p>
     </section>
 
     <section aria-label="Bel berikutnya">
@@ -687,6 +687,22 @@ function localSchedule() {
 }
 setInterval(localSchedule, 1000);
 
+// Suara senyap berulang + notifikasi media: membuat browser menganggap halaman sedang memutar audio,
+// sehingga lebih jarang ditidurkan saat berpindah tab/aplikasi atau layar mati.
+const keepEl = new Audio('/silence.wav');
+keepEl.loop = true;
+function startKeepAlive() {
+  keepEl.play().then(() => {
+    if ('mediaSession' in navigator) {
+      navigator.mediaSession.metadata = new MediaMetadata({ title: 'Bel Sekolah siaga', artist: 'Jadwal bel berjalan di perangkat ini', artwork: [{ src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' }] });
+      navigator.mediaSession.playbackState = 'playing';
+      for (const a of ['pause', 'stop']) { try { navigator.mediaSession.setActionHandler(a, () => keepEl.play()); } catch {} }
+    }
+  }).catch(() => {});
+}
+function stopKeepAlive() { keepEl.pause(); if ('mediaSession' in navigator) { navigator.mediaSession.playbackState = 'none'; navigator.mediaSession.metadata = null; } }
+setInterval(() => { if (local.on && keepEl.paused && S.token) startKeepAlive(); }, 10000);
+
 // Tahan layar tetap menyala selama HP dipakai sebagai bel, supaya halaman tidak ditidurkan Android.
 let wake = null, wakeTried = 0;
 async function holdAwake() {
@@ -747,8 +763,8 @@ document.addEventListener('click', async (e) => {
     }
     case 'outlocal': {
       local.on = !local.on; store.set('bel_local', local.on ? '1' : '0');
-      if (local.on) { getCtx(); beepOnce(); wakeTried = 0; holdAwake(); toast('Suara perangkat ini aktif. Jaga halaman ini tetap terbuka.'); }
-      else { stopLocal(); releaseAwake(); toast('Suara perangkat ini dimatikan'); }
+      if (local.on) { getCtx(); beepOnce(); wakeTried = 0; holdAwake(); startKeepAlive(); toast('Suara perangkat ini aktif. Jaga halaman ini tetap terbuka.'); }
+      else { stopLocal(); releaseAwake(); stopKeepAlive(); toast('Suara perangkat ini dimatikan'); }
       return render();
     }
     case 'profile': S.profileTab = el.dataset.p; return render();

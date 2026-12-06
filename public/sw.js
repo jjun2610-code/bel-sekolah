@@ -1,6 +1,6 @@
 // Service worker: cangkang aplikasi tersedia offline; data (/api) selalu dari jaringan.
-const CACHE = 'bel-shell-v1';
-const SHELL = ['/', '/app.css', '/app.js', '/manifest.webmanifest', '/icons/icon.svg', '/icons/icon-192.png'];
+const CACHE = 'bel-shell-v2';
+const SHELL = ['/', '/app.css', '/app.js', '/manifest.webmanifest', '/icons/icon.svg', '/icons/icon-192.png', '/silence.wav'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
