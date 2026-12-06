@@ -1,0 +1,36 @@
+package id.belsekolah
+
+import android.content.Context
+
+/** Penyimpanan kecil di dalam HP (privat untuk aplikasi ini). */
+object Store {
+    const val DEFAULT_SERVER = "https://bel-sekolah-five.vercel.app"
+
+    private fun p(c: Context) = c.getSharedPreferences("bel", Context.MODE_PRIVATE)
+
+    fun server(c: Context): String = p(c).getString("server", DEFAULT_SERVER) ?: DEFAULT_SERVER
+    fun setServer(c: Context, v: String) = p(c).edit().putString("server", v.trim().trimEnd('/')).apply()
+
+    fun pin(c: Context): String? = p(c).getString("pin", null)
+    fun token(c: Context): String? = p(c).getString("token", null)
+    fun setLogin(c: Context, pin: String?, token: String?) =
+        p(c).edit().putString("pin", pin).putString("token", token).apply()
+    fun setToken(c: Context, token: String?) = p(c).edit().putString("token", token).apply()
+
+    fun loggedIn(c: Context) = !pin(c).isNullOrEmpty()
+
+    /** Data jadwal terakhir dari server (JSON /api/state). */
+    fun state(c: Context): String? = p(c).getString("state", null)
+    fun setState(c: Context, json: String) =
+        p(c).edit().putString("state", json).putLong("lastSync", System.currentTimeMillis()).putString("lastError", null).apply()
+
+    fun lastSync(c: Context): Long = p(c).getLong("lastSync", 0L)
+    fun lastError(c: Context): String? = p(c).getString("lastError", null)
+    fun setError(c: Context, msg: String?) = p(c).edit().putString("lastError", msg).apply()
+
+    /** true = HP ini membunyikan bel sesuai jadwal. */
+    fun armed(c: Context): Boolean = p(c).getBoolean("armed", false)
+    fun setArmed(c: Context, v: Boolean) = p(c).edit().putBoolean("armed", v).apply()
+
+    fun clear(c: Context) = p(c).edit().clear().apply()
+}

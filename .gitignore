@@ -10,3 +10,9 @@ firmware/include/secrets.h
 firmware/.vscode/
 
 .DS_Store
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+build.log
+fail.md
