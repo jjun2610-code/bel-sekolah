@@ -245,9 +245,7 @@ function untilText(mins) {
   if (mins < 1440) { const h = Math.floor(mins / 60), m = mins % 60; return `${h} jam${m ? ` ${m} menit` : ''} lagi`; }
   return null;
 }
-const isManual = () => S.data?.config?.settings?.mode === 'manual';
 function nextHTML() {
-  if (isManual()) return `<p class="next__none">Mode manual</p><p class="next__meta muted">Bel terjadwal tidak akan berbunyi. Pilih Otomatis untuk menjalankan jadwal lagi.</p>`;
   const n = nextBell();
   if (!n) return `<p class="next__none">Tidak ada bel terjadwal dalam 7 hari ke depan.</p><p class="next__meta muted">Tambahkan jadwal di tab Jadwal.</p>`;
   const when = n.add === 0 ? untilText(n.until) : n.add === 1 ? 'besok' : DAY[n.wday];
@@ -284,23 +282,14 @@ function vBel() {
   const ct = c && CMD_TEXT[c.status];
   const playing = S.data.device?.playing;
   const online = S.data.device?.online;
-  const manual = isManual();
   return `<div class="view">
-    <section aria-label="Mode bel">
-      <div class="seg" role="group" aria-label="Mode bel">
-        <button type="button" data-action="mode" data-mode="auto" aria-pressed="${!manual}">Otomatis</button>
-        <button type="button" data-action="mode" data-mode="manual" aria-pressed="${manual}">Manual</button>
-      </div>
-      <p class="sub" style="margin-top:8px">${manual ? 'Jadwal dimatikan. Bel hanya berbunyi saat Anda menekan tombol di bawah.' : 'ESP32 membunyikan bel sesuai jadwal. Tombol di bawah tetap bisa dipakai kapan saja.'}</p>
-    </section>
-
     <section aria-label="Tempat bunyi">
       <h2 class="sub" style="margin-bottom:8px">Bel berbunyi di</h2>
       <div class="chips" role="group" aria-label="Tempat bunyi">
         <button type="button" class="chip" data-action="outesp" aria-pressed="${espOn()}">ESP32 (speaker sekolah)</button>
         <button type="button" class="chip" data-action="outlocal" aria-pressed="${local.on}">Laptop/HP ini</button>
       </div>
-      <p class="sub" style="margin-top:8px">${!espOn() && !local.on ? 'Belum ada tempat bunyi yang dipilih. Bel tidak akan berbunyi.' : local.on && !manual ? 'Jadwal juga dibunyikan di perangkat ini selama halaman ini tetap terbuka dan layar tidak tidur.' : espOn() ? 'Bel berbunyi lewat speaker ESP32.' : 'Suara hanya keluar dari perangkat ini.'}</p>
+      <p class="sub" style="margin-top:8px">${!espOn() && !local.on ? 'Belum ada tempat bunyi yang dipilih. Bel tidak akan berbunyi.' : local.on ? 'Jadwal juga dibunyikan di perangkat ini selama halaman ini tetap terbuka dan layar tidak tidur.' : espOn() ? 'Bel berbunyi lewat speaker ESP32.' : 'Suara hanya keluar dari perangkat ini.'}</p>
     </section>
 
     <section aria-label="Bel berikutnya">
@@ -656,7 +645,7 @@ async function playLocal(audioId, duration) {
 const firedLocal = new Set();
 let localReady = false;
 function localSchedule() {
-  if (!local.on || !S.token || !S.data || isManual()) { localReady = false; return; }
+  if (!local.on || !S.token || !S.data) { localReady = false; return; }
   const now = wibNow();
   const profile = profileFor(now.date, now.wday);
   const due = [];
@@ -721,15 +710,6 @@ document.addEventListener('click', async (e) => {
       if (local.on) { getCtx(); beepOnce(); toast('Suara perangkat ini aktif. Jaga halaman ini tetap terbuka.'); }
       else { stopLocal(); toast('Suara perangkat ini dimatikan'); }
       return render();
-    }
-    case 'mode': {
-      const mode = el.dataset.mode;
-      if ((mode === 'manual') === isManual()) return;
-      try {
-        await api('/api/schedule', { body: { op: 'set_settings', mode } });
-        toast(mode === 'manual' ? 'Mode manual: jadwal dimatikan' : 'Mode otomatis: jadwal berjalan');
-      } catch (err) { toast(err.message, 'bad'); }
-      return refresh(true);
     }
     case 'profile': S.profileTab = el.dataset.p; return render();
     case 'add': return entrySheet(null);
