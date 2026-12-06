@@ -132,6 +132,7 @@ function showLogin(msg) {
 }
 function logout(expired = false) {
   store.del('bel_token');
+  try { window.BelNative?.logout(); } catch {}
   S.token = null; S.data = null; S.sig = '';
   previewEl.pause(); stopLocal();
   showLogin(expired ? 'Sesi berakhir. Masukkan PIN lagi.' : '');
@@ -142,6 +143,7 @@ $('#loginForm').addEventListener('submit', async (e) => {
   try {
     const r = await api('/api/login', { body: { pin: $('#pin').value } });
     S.token = r.token; store.set('bel_token', r.token);
+    try { window.BelNative?.login($('#pin').value); } catch {}
     await enterApp();
   } catch (err) {
     const el = $('#loginError'); el.hidden = false; el.textContent = err.message; $('#pin').select();
@@ -164,6 +166,7 @@ async function refresh(force = false) {
     const d = await api('/api/state?logs=50', { method: 'GET' });
     S.offline = false;
     S.data = d;
+    if (NAT) { const nv = `${d.config?.version}|${d.audio?.length}`; if (nv !== S.natVer) { S.natVer = nv; try { NAT.sync(); } catch {} } }
     const { server_time, ...rest } = d;
     const dev = rest.device ? { ...rest.device, uptime_s: 0 } : null; // detak uptime tidak perlu render ulang
     const sig = JSON.stringify({ ...rest, device: dev });
@@ -289,7 +292,7 @@ function vBel() {
         <button type="button" class="chip" data-action="outesp" aria-pressed="${espOn()}">ESP32 (speaker sekolah)</button>
         <button type="button" class="chip" data-action="outlocal" aria-pressed="${local.on}">Laptop/HP ini</button>
       </div>
-      <p class="sub" style="margin-top:8px">${!espOn() && !local.on ? 'Belum ada tempat bunyi yang dipilih. Bel tidak akan berbunyi.' : local.on ? `Siaga di perangkat ini. Boleh pindah ke aplikasi lain, tetapi jangan tutup aplikasi ini dari daftar aplikasi. ${wake ? 'Layar ditahan menyala, colokkan charger.' : 'Colokkan charger dan atur layar agar tidak mati sendiri.'}` : espOn() ? 'Bel berbunyi lewat speaker ESP32.' : 'Suara hanya keluar dari perangkat ini.'}</p>
+      <p class="sub" style="margin-top:8px">${!espOn() && !local.on ? 'Belum ada tempat bunyi yang dipilih. Bel tidak akan berbunyi.' : local.on && NAT ? 'HP ini siaga. Bel berbunyi seperti alarm walau aplikasi ditutup atau layar mati.' : local.on ? `Siaga di perangkat ini. Boleh pindah ke aplikasi lain, tetapi jangan tutup aplikasi ini dari daftar aplikasi. ${wake ? 'Layar ditahan menyala, colokkan charger.' : 'Colokkan charger dan atur layar agar tidak mati sendiri.'}` : espOn() ? 'Bel berbunyi lewat speaker ESP32.' : 'Suara hanya keluar dari perangkat ini.'}</p>
     </section>
 
     <section aria-label="Bel berikutnya">
@@ -609,7 +612,8 @@ async function uploadAudio(file, name, replaceId) {
 /* ---------------------------------------------------------------- suara di perangkat ini (laptop/HP) */
 const bellEl = new Audio();
 bellEl.preload = 'auto';
-const local = { on: store.get('bel_local') === '1', ctx: null, timer: null, beepTimer: null };
+const NAT = window.BelNative || null; // ada bila dibuka dari aplikasi Android
+const local = { on: NAT ? !!NAT.armed() : store.get('bel_local') === '1', ctx: null, timer: null, beepTimer: null };
 const espOn = () => S.data?.config?.settings?.esp_output !== false;
 
 function getCtx() {
@@ -635,9 +639,11 @@ function beepOnce() { // "ding-dong" bawaan
 function stopLocal() {
   clearTimeout(local.timer); clearInterval(local.beepTimer);
   bellEl.pause(); bellEl.loop = false;
+  try { NAT?.stop(); } catch {}
 }
 async function playLocal(audioId, duration) {
   stopLocal();
+  if (NAT) { try { NAT.ring(audioId || '', duration, 'Bel manual'); } catch {} return; }
   getCtx();
   if (audioId) {
     try {
@@ -663,6 +669,7 @@ async function playLocal(audioId, duration) {
 const firedLocal = new Set();
 let localReady = false;
 function localSchedule() {
+  if (NAT) return; // di aplikasi Android, jadwal dijalankan oleh alarm Android
   if (!local.on || !S.token || !S.data) { localReady = false; return; }
   const now = wibNow();
   const profile = profileFor(now.date, now.wday);
@@ -692,6 +699,7 @@ setInterval(localSchedule, 1000);
 const keepEl = new Audio('/silence.wav');
 keepEl.loop = true;
 function startKeepAlive() {
+  if (NAT) return;
   keepEl.play().then(() => {
     if ('mediaSession' in navigator) {
       navigator.mediaSession.metadata = new MediaMetadata({ title: 'Bel Sekolah siaga', artist: 'Jadwal bel berjalan di perangkat ini', artwork: [{ src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' }] });
@@ -706,6 +714,7 @@ setInterval(() => { if (local.on && keepEl.paused && S.token) startKeepAlive(); 
 // Tahan layar tetap menyala selama HP dipakai sebagai bel, supaya halaman tidak ditidurkan Android.
 let wake = null, wakeTried = 0;
 async function holdAwake() {
+  if (NAT) return;
   if (!local.on || wake || !('wakeLock' in navigator) || document.visibilityState !== 'visible') return;
   if (Date.now() - wakeTried < 20000) return;
   wakeTried = Date.now();
@@ -763,6 +772,7 @@ document.addEventListener('click', async (e) => {
     }
     case 'outlocal': {
       local.on = !local.on; store.set('bel_local', local.on ? '1' : '0');
+      if (NAT) { try { NAT.setArmed(local.on); } catch {} toast(local.on ? 'HP ini siaga: bel berbunyi walau aplikasi ditutup' : 'Suara HP ini dimatikan'); return render(); }
       if (local.on) { getCtx(); beepOnce(); wakeTried = 0; holdAwake(); startKeepAlive(); toast('Suara perangkat ini aktif. Jaga halaman ini tetap terbuka.'); }
       else { stopLocal(); releaseAwake(); stopKeepAlive(); toast('Suara perangkat ini dimatikan'); }
       return render();
