@@ -7,8 +7,9 @@ let logId = 0;
 
 const DEFAULT_SCHOOL = '00000000-0000-0000-0000-000000000001';
 const DEFAULTS = {
-  schools: () => ({ id: randomUUID(), city: '', pin_hash: null, device_key_hash: null, active: true, created_at: now(), updated_at: now() }),
-  audio_library: () => ({ id: randomUUID(), ready: false, track_no: null, replaces: null, duration_sec: null, created_at: now(), updated_at: now() }),
+  schools: () => ({ id: randomUUID(), city: '', pin_hash: null, device_key_hash: null, audio_quota_mb: 50, active: true, created_at: now(), updated_at: now() }),
+  shared_audio: () => ({ id: randomUUID(), ready: false, duration_sec: null, created_at: now(), updated_at: now() }),
+  audio_library: () => ({ id: randomUUID(), ready: false, track_no: null, replaces: null, shared_id: null, duration_sec: null, created_at: now(), updated_at: now() }),
   bell_schedule: () => ({ id: randomUUID(), label: '', days: [1, 2, 3, 4, 5, 6], enabled: true, audio_id: null, duration_sec: 10, created_at: now() }),
   manual_command: () => ({ command_id: randomUUID(), device_id: 'bel-utama', audio_id: null, status: 'pending', message: null, created_at: now(), expires_at: new Date(Date.now() + 60000).toISOString(), acked_at: null }),
   bell_log: () => ({ id: ++logId, ts: now(), device_id: null, source: 'system', ref: null, message: null }),
@@ -21,9 +22,9 @@ const TENANT = ['bell_config', 'audio_library', 'bell_schedule', 'manual_command
 
 export function createFakeDb() {
   const tables = {
-    schools: [{ id: DEFAULT_SCHOOL, slug: 'sekolah-utama', name: 'Sekolah Saya', city: '', pin_hash: null, device_key_hash: null, active: true, created_at: now(), updated_at: now() }],
+    schools: [{ id: DEFAULT_SCHOOL, slug: 'sekolah-utama', name: 'Sekolah Saya', city: '', audio_quota_mb: 50, pin_hash: null, device_key_hash: null, active: true, created_at: now(), updated_at: now() }],
     bell_config: [{ school_id: DEFAULT_SCHOOL, version: 1, profile_map: { 0: 'libur', 1: 'reguler', 2: 'reguler', 3: 'reguler', 4: 'reguler', 5: 'jumat', 6: 'reguler' }, overrides: {}, settings: { volume: 80 }, admin_seen_at: null }],
-    audio_library: [], bell_schedule: [], manual_command: [], device_audio: [], device_status: [], bell_log: [], login_attempts: [],
+    shared_audio: [], audio_library: [], bell_schedule: [], manual_command: [], device_audio: [], device_status: [], bell_log: [], login_attempts: [],
   };
   const objects = new Map(); // path -> size
 
@@ -106,6 +107,15 @@ export function createFakeDb() {
             tables.bell_schedule.forEach((s) => { if (s.audio_id === g.id && s.school_id === g.school_id) s.audio_id = null; });
             tables.manual_command.forEach((s) => { if (s.audio_id === g.id && s.school_id === g.school_id) s.audio_id = null; });
             tables.device_audio = tables.device_audio.filter((d) => !(d.audio_id === g.id && d.school_id === g.school_id));
+          }
+          if (this.table === 'shared_audio') {
+            const kids = tables.audio_library.filter((a) => a.shared_id === g.id);
+            tables.audio_library = tables.audio_library.filter((a) => a.shared_id !== g.id);
+            for (const k of kids) {
+              tables.bell_schedule.forEach((s) => { if (s.audio_id === k.id) s.audio_id = null; });
+              tables.device_audio = tables.device_audio.filter((d) => d.audio_id !== k.id);
+              afterChange('audio_library', k, null);
+            }
           }
           if (this.table === 'schools') for (const tt of TENANT) tables[tt] = tables[tt].filter((r) => r.school_id !== g.id);
           afterChange(this.table, g, null);

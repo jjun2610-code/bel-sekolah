@@ -18,7 +18,7 @@ async function getAudio(db, id) {
 }
 
 async function discard(db, row) {
-  await storage(db).remove([row.storage_path]);
+  if (!row.shared_id) await storage(db).remove([row.storage_path]); // file suara contoh dipakai bersama: jangan dihapus
   await db.from('audio_library').delete().eq('id', row.id);
 }
 
@@ -44,45 +44,92 @@ async function assignTrack(db, id, preferred) {
   throw new HttpError(500, 'Gagal memberi nomor track. Coba lagi.');
 }
 
+const MB = 1024 * 1024;
+
+/** Pastikan file muat di memori ESP32 (berdasarkan laporan terakhir perangkat). */
+async function checkEspCapacity(db, ready, sizeBytes, replaced) {
+  const dev = await latestDevice(db);
+  const total = Number(dev?.storage_total || 0);
+  if (total > 0) {
+    const used = ready.reduce((s, r) => s + Number(r.size_bytes), 0) - (replaced ? Number(replaced.size_bytes) : 0);
+    const free = total - used - RESERVE_BYTES;
+    if (sizeBytes > free) {
+      throw new HttpError(400, `Memori ESP32 tidak cukup: sisa sekitar ${mb(Math.max(free, 0))} MB, file ini ${mb(sizeBytes)} MB. Hapus nada lain atau pasang kartu microSD.`);
+    }
+  }
+}
+
 // POST /api/audio  { op, ... }
+//   shared_list                              -> daftar suara contoh dari admin (dipakai semua sekolah)
+//   shared_preview { id }                    -> { url } pratinjau suara contoh
+//   shared_add     { id }                    -> salin suara contoh ke pustaka sekolah (file tidak digandakan)
 //   init     { file_name, size, sha256, name?, duration_sec?, replace_id? } -> { id, upload_url }
 //   confirm  { id }                          setelah browser selesai mengunggah ke upload_url
 //   rename   { id, name }
 //   delete   { id }
 //   preview  { id }                          -> { url } (berlaku 10 menit)
-export default api({ methods: ['POST'], auth: 'admin' }, async ({ db, body }) => {
+export default api({ methods: ['POST'], auth: 'admin' }, async ({ db, raw, school, body }) => {
   switch (body.op) {
+    case 'shared_list': {
+      const rows = must(await raw.from('shared_audio').select('id,name,ext,size_bytes,duration_sec').eq('ready', true).order('created_at'));
+      const mine = must(await db.from('audio_library').select('shared_id').not('shared_id', 'is', null));
+      const added = new Set(mine.map((m) => m.shared_id));
+      return { shared: rows.map((x) => ({ id: x.id, name: x.name, ext: x.ext, size_bytes: Number(x.size_bytes), duration_sec: x.duration_sec === null ? null : Number(x.duration_sec), added: added.has(x.id) })) };
+    }
+
+    case 'shared_preview': {
+      if (!isUuid(body.id)) throw new HttpError(400, 'id suara tidak valid');
+      const x = must(await raw.from('shared_audio').select('storage_path').eq('id', body.id).eq('ready', true).maybeSingle());
+      if (!x) throw new HttpError(404, 'Suara contoh tidak ditemukan');
+      return { url: must(await storage(raw).createSignedUrl(x.storage_path, 600)).signedUrl };
+    }
+
+    case 'shared_add': {
+      if (!isUuid(body.id)) throw new HttpError(400, 'id suara tidak valid');
+      const sh = must(await raw.from('shared_audio').select('*').eq('id', body.id).eq('ready', true).maybeSingle());
+      if (!sh) throw new HttpError(404, 'Suara contoh tidak ditemukan');
+      const have = must(await db.from('audio_library').select('*').eq('shared_id', sh.id).maybeSingle());
+      if (have) return { audio: audioToClient(have) };
+      const ready = must(await db.from('audio_library').select('id,size_bytes').eq('ready', true));
+      if (ready.length >= MAX_TRACKS) throw new HttpError(400, `Maksimal ${MAX_TRACKS} nada`);
+      await checkEspCapacity(db, ready, Number(sh.size_bytes), null);
+      const id = randomUUID();
+      must(await db.from('audio_library').insert({
+        id, name: sh.name, file_name: sh.file_name, ext: sh.ext, storage_path: sh.storage_path,
+        size_bytes: sh.size_bytes, sha256: sh.sha256, duration_sec: sh.duration_sec, ready: false, shared_id: sh.id,
+      }));
+      let done;
+      try { done = await assignTrack(db, id, null); } catch (e) { await db.from('audio_library').delete().eq('id', id); throw e; }
+      await db.from('bell_log').insert({ source: 'audio', event: 'uploaded', message: `Suara contoh "${done.name}" ditambahkan (track ${done.track_no})`, ref: done.id });
+      return { audio: audioToClient(done) };
+    }
+
     case 'init': {
       const meta = cleanAudioInit(body);
 
       // bersihkan unggahan menggantung
       const stale = must(
-        await db.from('audio_library').select('id,storage_path').eq('ready', false).lt('created_at', new Date(Date.now() - STALE_MS).toISOString()),
+        await db.from('audio_library').select('id,storage_path,shared_id').eq('ready', false).lt('created_at', new Date(Date.now() - STALE_MS).toISOString()),
       );
       for (const s of stale) await discard(db, s);
 
-      const ready = must(await db.from('audio_library').select('id,size_bytes').eq('ready', true));
+      const ready = must(await db.from('audio_library').select('id,size_bytes,shared_id').eq('ready', true));
       let replaced = null;
       if (meta.replace_id) {
         replaced = ready.find((r) => r.id === meta.replace_id);
         if (!replaced) throw new HttpError(404, 'Audio yang mau diganti tidak ditemukan');
+        if (replaced.shared_id) throw new HttpError(400, 'Suara contoh tidak bisa diganti filenya. Hapus lalu unggah suara sendiri.');
       } else if (ready.length >= MAX_TRACKS) {
         throw new HttpError(400, `Maksimal ${MAX_TRACKS} nada`);
       }
 
-      // cek kapasitas memori ESP32 (berdasarkan laporan terakhir perangkat)
-      const dev = await latestDevice(db);
-      const total = Number(dev?.storage_total || 0);
-      if (total > 0) {
-        const used = ready.reduce((s, r) => s + Number(r.size_bytes), 0) - (replaced ? Number(replaced.size_bytes) : 0);
-        const free = total - used - RESERVE_BYTES;
-        if (meta.size_bytes > free) {
-          throw new HttpError(
-            400,
-            `Memori ESP32 tidak cukup: sisa sekitar ${mb(Math.max(free, 0))} MB, file ini ${mb(meta.size_bytes)} MB. Hapus nada lain atau pasang kartu microSD.`,
-          );
-        }
+      // kuota penyimpanan sekolah (hanya file milik sendiri; suara contoh tidak dihitung)
+      const quota = Number(school.audio_quota_mb ?? 50) * MB;
+      const own = ready.filter((r) => !r.shared_id).reduce((t, r) => t + Number(r.size_bytes), 0) - (replaced ? Number(replaced.size_bytes) : 0);
+      if (own + meta.size_bytes > quota) {
+        throw new HttpError(400, `Kuota penyimpanan suara sekolah habis: terpakai ${mb(own)} MB dari ${school.audio_quota_mb ?? 50} MB. Hapus nada yang tidak dipakai atau minta admin menambah kuota.`);
       }
+      await checkEspCapacity(db, ready, meta.size_bytes, replaced);
 
       const id = randomUUID();
       const path = `${schoolFolder(db.schoolId)}/${id}.${meta.ext}`;
@@ -138,7 +185,7 @@ export default api({ methods: ['POST'], auth: 'admin' }, async ({ db, body }) =>
 
     case 'delete': {
       const row = await getAudio(db, body.id);
-      await storage(db).remove([row.storage_path]);
+      if (!row.shared_id) await storage(db).remove([row.storage_path]); // suara contoh: file milik platform, jangan dihapus
       must(await db.from('audio_library').delete().eq('id', row.id)); // jadwal terkait -> nada bawaan
       await db.from('bell_log').insert({ source: 'audio', event: 'deleted', message: `Nada "${row.name}" dihapus`, ref: row.id });
       return {};

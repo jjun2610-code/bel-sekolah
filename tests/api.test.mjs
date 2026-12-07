@@ -465,3 +465,84 @@ test('CI keystore: hanya token OIDC GitHub yang sah dari repo+main+workflow ini'
   await bad(mk({}, generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey), /Tanda tangan/);
   await bad('bukan.token', /tidak valid/);
 });
+
+// ---------------------------------------------------------------- suara contoh & kuota
+async function sharedSample(name, size = 4000) {
+  const init = await call(platform, { headers: platH(), body: { op: 'audio_init', file_name: `${name}.mp3`, size, sha256: sha, name } });
+  assert.equal(init.code, 200, JSON.stringify(init.body));
+  db.simulateUpload(`shared/${init.body.id}.mp3`, size);
+  const conf = await call(platform, { headers: platH(), body: { op: 'audio_confirm', id: init.body.id } });
+  assert.equal(conf.code, 200, JSON.stringify(conf.body));
+  return conf.body.audio;
+}
+const newSchoolId = async (slug) => (await newSchool(`Sekolah ${slug}`, { slug })).school.id;
+
+test('suara contoh: hanya admin platform yang mengunggah; sekolah menolak', async () => {
+  const r = await call(platform, { headers: adminH(), body: { op: 'audio_init', file_name: 'a.mp3', size: 100, sha256: sha } });
+  assert.equal(r.code, 401);
+});
+
+test('suara contoh: dua sekolah memakai file yang sama, file tidak digandakan', async () => {
+  const sample = await sharedSample('Bel Klasik');
+  const a = DEFAULT_SCHOOL_ID; const b = await newSchoolId('sekolah-b');
+  for (const sid of [a, b]) {
+    const list = await call(audio, { headers: adminH(sid), body: { op: 'shared_list' } });
+    assert.equal(list.body.shared.length, 1); assert.equal(list.body.shared[0].added, false);
+    const add = await call(audio, { headers: adminH(sid), body: { op: 'shared_add', id: sample.id } });
+    assert.equal(add.code, 200, JSON.stringify(add.body));
+    assert.equal(add.body.audio.shared, true); assert.equal(add.body.audio.track_no, 1);
+    const again = await call(audio, { headers: adminH(sid), body: { op: 'shared_add', id: sample.id } });
+    assert.equal(again.body.audio.id, add.body.audio.id); // idempoten
+  }
+  assert.equal(db.tables.audio_library.length, 2);
+  assert.equal(db.objects.size, 1);
+  // sekolah A menghapus salinannya: file tetap ada untuk B
+  const rowA = db.tables.audio_library.find((x) => x.school_id === a);
+  const del = await call(audio, { headers: adminH(a), body: { op: 'delete', id: rowA.id } });
+  assert.equal(del.code, 200);
+  assert.equal(db.objects.size, 1);
+  const listA = await call(audio, { headers: adminH(a), body: { op: 'shared_list' } });
+  assert.equal(listA.body.shared[0].added, false);
+});
+
+test('suara contoh: tidak dihitung kuota, file sendiri dihitung; ganti file contoh ditolak', async () => {
+  const sample = await sharedSample('Bel Besar', 10 * 1024 * 1024);
+  await call(audio, { headers: adminH(), body: { op: 'shared_add', id: sample.id } });
+  const added = db.tables.audio_library[0];
+  const rep = await call(audio, { headers: adminH(), body: { op: 'init', file_name: 'x.mp3', size: 100, sha256: sha, replace_id: added.id } });
+  assert.equal(rep.code, 400);
+  schoolRow().audio_quota_mb = 1;
+  const big = await call(audio, { headers: adminH(), body: { op: 'init', file_name: 'x.mp3', size: 2 * 1024 * 1024, sha256: sha } });
+  assert.equal(big.code, 400); assert.match(big.body.error, /Kuota/);
+  const ok = await call(audio, { headers: adminH(), body: { op: 'init', file_name: 'x.mp3', size: 500 * 1024, sha256: sha } });
+  assert.equal(ok.code, 200);
+  const st = await call(state, { method: 'GET', headers: adminH() });
+  assert.equal(st.body.limits.audio_quota_bytes, 1048576); assert.equal(st.body.limits.audio_used_bytes, 0);
+});
+
+test('suara contoh: sekolah lain tidak bisa mengakses suara pribadi; hapus contoh menghapus salinan & file', async () => {
+  const mine = await uploadAudio('Rahasia A');
+  const b = await newSchoolId('sekolah-c');
+  const prev = await call(audio, { headers: adminH(b), body: { op: 'preview', id: mine.id } });
+  assert.equal(prev.code, 404);
+  const del = await call(audio, { headers: adminH(b), body: { op: 'delete', id: mine.id } });
+  assert.equal(del.code, 404);
+  const listB = await call(state, { method: 'GET', headers: adminH(b) });
+  assert.equal(listB.body.audio.length, 0);
+  // hapus contoh
+  const sample = await sharedSample('Contoh');
+  await call(audio, { headers: adminH(b), body: { op: 'shared_add', id: sample.id } });
+  const rm = await call(platform, { headers: platH(), body: { op: 'audio_delete', id: sample.id } });
+  assert.equal(rm.code, 200);
+  assert.equal(db.tables.audio_library.filter((x) => x.shared_id).length, 0);
+  assert.ok(![...db.objects.keys()].some((p) => p.startsWith('shared/')));
+  assert.equal(db.tables.audio_library.length, 1); // milik A utuh
+});
+
+test('platform: atur kuota sekolah', async () => {
+  assert.equal((await call(platform, { headers: platH(), body: { op: 'set_quota', id: DEFAULT_SCHOOL_ID, mb: 80 } })).code, 200); // id sekolah utama bukan UUID v4
+  const sid = await newSchoolId('sekolah-q');
+  const r = await call(platform, { headers: platH(), body: { op: 'set_quota', id: sid, mb: 120 } });
+  assert.equal(r.code, 200); assert.equal(schoolRow(sid).audio_quota_mb, 120);
+  assert.equal((await call(platform, { headers: platH(), body: { op: 'set_quota', id: sid, mb: 0 } })).code, 400);
+});
