@@ -109,3 +109,17 @@ cd firmware && g++ -std=c++17 -Wall -Wextra -I src test/test_scheduler.cpp -o /t
 - Alur unggah audio ke Supabase Storage (`createSignedUploadUrl` + `PUT` multipart) dan kode backend diuji dengan Supabase tiruan, bukan layanan sungguhan. Coba unggahan nyata dulu setelah deploy.
 - Keamanan: lihat bagian *Keterbatasan* di `docs/ARSITEKTUR.md` (terutama `TLS_INSECURE`).
 - Layanan gratis punya batas dan syarat penggunaan sendiri (mis. paket Hobby Vercel ditujukan untuk penggunaan non-komersial); periksa sebelum dipakai operasional.
+
+## Multi-sekolah (v2)
+
+- Masuk dengan **kode sekolah + PIN**. Sekolah lama otomatis menjadi `sekolah-utama` (PIN awal = `ADMIN_PIN` di Vercel, sebaiknya segera diganti di Setelan → Ganti PIN).
+- Kode **`admin`** (PIN = `PLATFORM_PIN`, atau `ADMIN_PIN` bila tidak diisi) membuka panel **Sekolah** untuk menambah, mereset PIN, menonaktifkan, dan menghapus sekolah.
+- Isolasi data: semua tabel punya `school_id`; relasi komposit mencegah jadwal menunjuk nada sekolah lain; RLS aktif dengan policy per `school_id`. API memakai service role tetapi hanya lewat lapisan `scopedDb` yang memaksa `school_id`.
+- Tiap sekolah punya `DEVICE_KEY` sendiri (Setelan → Kunci perangkat ESP32). Kunci lama dari Vercel tetap berlaku untuk sekolah utama sampai kunci baru dibuat.
+- Migrasi database: `supabase/migrations/002_multi_sekolah.sql` (sudah diterapkan di proyek ini).
+
+## Aplikasi Android (APK) dan pembaruan
+
+- Unduh: tombol **Aplikasi HP** (rilis `apk-latest` di GitHub). Package `id.belsekolah.app` tidak pernah berubah.
+- Kunci tanda tangan dibuat sekali oleh build pertama dan disimpan di tabel `app_secrets` Supabase (bukan di repo). Build GitHub Actions mengambilnya lewat OIDC (`/api/ci/keystore`), hanya dari repo ini, cabang `main`.
+- Rilis baru: naikkan `VERSION_CODE`/`VERSION_NAME` di `android/version.properties` **dan** `public/app-version.json`, push, deploy. Aplikasi yang terpasang menampilkan **Update Sekarang**; data dan login tetap.
