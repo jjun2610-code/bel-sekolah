@@ -33,8 +33,9 @@ object Api {
         }
     }
 
-    fun login(c: Context, pin: String) {
-        val r = call(c, "POST", "/api/login", JSONObject().put("pin", pin), false)
+    fun login(c: Context, pin: String, school: String = Store.school(c)) {
+        val r = call(c, "POST", "/api/login", JSONObject().put("pin", pin).put("school", school), false)
+        Store.setSchool(c, school)
         Store.setLogin(c, pin, r.getString("token"))
     }
 

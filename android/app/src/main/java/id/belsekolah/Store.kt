@@ -11,6 +11,9 @@ object Store {
     fun server(c: Context): String = p(c).getString("server", DEFAULT_SERVER) ?: DEFAULT_SERVER
     fun setServer(c: Context, v: String) = p(c).edit().putString("server", v.trim().trimEnd('/')).apply()
 
+    fun school(c: Context): String = p(c).getString("school", "sekolah-utama") ?: "sekolah-utama"
+    fun setSchool(c: Context, v: String) = p(c).edit().putString("school", v.trim().lowercase()).apply()
+
     fun pin(c: Context): String? = p(c).getString("pin", null)
     fun token(c: Context): String? = p(c).getString("token", null)
     fun setLogin(c: Context, pin: String?, token: String?) =

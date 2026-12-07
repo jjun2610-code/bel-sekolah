@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write   # untuk mengambil kunci tanda tangan APK secara aman (OIDC), tanpa rahasia di repo
 
 jobs:
   build:
@@ -29,22 +30,48 @@ jobs:
         id: gradle
         with:
           gradle-version: '8.9'
-      - name: Build debug APK
+      - name: Ambil kunci tanda tangan tetap
+        id: key
+        run: |
+          set -euo pipefail
+          URL=https://bel-sekolah-five.vercel.app/api/ci/keystore
+          OIDC=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=bel-sekolah-keystore" | jq -r .value)
+          post() { curl -sS -o ks.json -w '%{http_code}' -X POST -H 'Content-Type: application/json' "$@" "$URL"; }
+          code=$(post -d "$(jq -n --arg t "$OIDC" '{token:$t}')")
+          if [ "$code" = 404 ]; then
+            echo "Belum ada kunci: membuat kunci baru (hanya sekali seumur hidup aplikasi)"
+            PASS=$(openssl rand -hex 16)
+            keytool -genkeypair -keystore new.p12 -storetype PKCS12 -alias belsekolah -keyalg RSA -keysize 2048 -validity 36500 \
+              -storepass "$PASS" -keypass "$PASS" -dname "CN=Bel Sekolah, O=Bel Sekolah, C=ID"
+            jq -n --arg t "$OIDC" --arg k "$(base64 -w0 new.p12)" --arg p "$PASS" \
+              '{token:$t,create:{keystore_b64:$k,store_pass:$p,key_pass:$p,alias:"belsekolah"}}' > req.json
+            code=$(post -d @req.json)
+            rm -f new.p12 req.json
+          fi
+          if [ "$code" != 200 ]; then echo "Gagal mengambil kunci (HTTP $code)"; head -c 300 ks.json; exit 1; fi
+          jq -r .keystore_b64 ks.json | base64 -d > "$RUNNER_TEMP/release.p12"
+          KS_PASS=$(jq -r .store_pass ks.json); KEY_PASS=$(jq -r .key_pass ks.json); KEY_ALIAS=$(jq -r .alias ks.json)
+          echo "::add-mask::$KS_PASS"; echo "::add-mask::$KEY_PASS"
+          { echo "KEYSTORE_PATH=$RUNNER_TEMP/release.p12"; echo "KS_PASS=$KS_PASS"; echo "KEY_PASS=$KEY_PASS"; echo "KEY_ALIAS=$KEY_ALIAS"; } >> "$GITHUB_ENV"
+          rm -f ks.json
+          keytool -list -keystore "$RUNNER_TEMP/release.p12" -storepass "$KS_PASS" | grep -i "fingerprint" || true
+      - name: Build APK rilis
         id: build
         working-directory: android
-        run: gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee ../build.log; exit ${PIPESTATUS[0]}
+        run: gradle assembleRelease --no-daemon --stacktrace 2>&1 | tee ../build.log; exit ${PIPESTATUS[0]}
       - name: Publish APK
         if: success()
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk bel-sekolah.apk
+          cp android/app/build/outputs/apk/release/app-release.apk bel-sekolah.apk
+          VC=$(grep VERSION_CODE android/version.properties | cut -d= -f2); VN=$(grep VERSION_NAME android/version.properties | cut -d= -f2)
           gh release delete apk-latest --cleanup-tag --yes || true
-          gh release create apk-latest bel-sekolah.apk --title "Bel Sekolah (APK Android)" --notes "Unduh bel-sekolah.apk, lalu pasang di HP. Dibuild dari commit ${GITHUB_SHA::7}."
+          gh release create apk-latest bel-sekolah.apk --title "Bel Sekolah (APK Android) v$VN" --notes "Versi $VN (kode $VC), commit ${GITHUB_SHA::7}. Pasang bel-sekolah.apk; pembaruan berikutnya cukup lewat tombol Update Sekarang di aplikasi."
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Publish build log on failure
         if: failure()
         run: |
-          { echo "steps: java=${{ steps.java.outcome }} sdk=${{ steps.sdk.outcome }} gradle=${{ steps.gradle.outcome }} build=${{ steps.build.outcome }}"; echo '```'; [ -f build.log ] || echo 'build.log tidak ada'; grep -E "^e: |error:|FAILED|What went wrong|Execution failed|Unresolved|AAPT" -A3 build.log | head -c 6000 || true; echo; echo '--- tail ---'; tail -n 40 build.log 2>/dev/null | head -c 4000; echo '```'; } > fail.md
+          { echo "steps: java=${{ steps.java.outcome }} sdk=${{ steps.sdk.outcome }} gradle=${{ steps.gradle.outcome }} key=${{ steps.key.outcome }} build=${{ steps.build.outcome }}"; echo '```'; [ -f build.log ] || echo 'build.log tidak ada'; grep -E "^e: |error:|FAILED|What went wrong|Execution failed|Unresolved|AAPT" -A3 build.log 2>/dev/null | head -c 6000 || true; echo; echo '--- tail ---'; tail -n 40 build.log 2>/dev/null | head -c 4000; echo '```'; } > fail.md
           gh release delete build-failed --cleanup-tag --yes || true
           gh release create build-failed --prerelease --title "build-failed ${GITHUB_SHA::7}" --notes-file fail.md
         env:

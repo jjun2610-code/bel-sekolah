@@ -69,10 +69,25 @@ class MainActivity : Activity() {
             runOnUiThread { askNotif(); askBattery() }
         }
 
-        @JavascriptInterface fun login(pin: String) {
+        @JavascriptInterface fun version(): String =
+            org.json.JSONObject().put("code", BuildConfig.VERSION_CODE).put("name", BuildConfig.VERSION_NAME).toString()
+
+        @JavascriptInterface fun updateStart() { Updater.download(this@MainActivity) }
+
+        @JavascriptInterface fun updateStatus(): String = Updater.status()
+
+        @JavascriptInterface fun updateInstall(): String {
+            var r = "belum_siap"
+            val latch = java.util.concurrent.CountDownLatch(1)
+            runOnUiThread { r = Updater.install(this@MainActivity); latch.countDown() }
+            latch.await(3, java.util.concurrent.TimeUnit.SECONDS)
+            return r
+        }
+
+        @JavascriptInterface fun login(school: String, pin: String) {
             Thread {
                 try {
-                    Api.login(this@MainActivity, pin)
+                    Api.login(this@MainActivity, pin, school)
                     SyncWorker.sync(this@MainActivity)
                     SyncWorker.enqueuePeriodic(this@MainActivity)
                 } catch (_: Exception) {}
