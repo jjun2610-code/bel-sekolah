@@ -17,5 +17,6 @@ class AlarmReceiver : BroadcastReceiver() {
         }
         // jadwalkan bel sesudahnya
         Scheduler.scheduleNext(context)
+        StandbyService.sync(context)
     }
 }

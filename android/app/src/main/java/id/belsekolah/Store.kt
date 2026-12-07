@@ -17,7 +17,7 @@ object Store {
         p(c).edit().putString("pin", pin).putString("token", token).apply()
     fun setToken(c: Context, token: String?) = p(c).edit().putString("token", token).apply()
 
-    fun loggedIn(c: Context) = !pin(c).isNullOrEmpty()
+    fun loggedIn(c: Context) = !pin(c).isNullOrEmpty() || !token(c).isNullOrEmpty()
 
     /** Data jadwal terakhir dari server (JSON /api/state). */
     fun state(c: Context): String? = p(c).getString("state", null)

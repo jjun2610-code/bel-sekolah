@@ -39,6 +39,34 @@ class MainActivity : Activity() {
                 Thread { SyncWorker.sync(this@MainActivity) }.start()
             }
             Scheduler.scheduleNext(this@MainActivity)
+            StandbyService.sync(this@MainActivity)
+        }
+
+        /** Token login dari halaman web, supaya HP bisa sinkron walau PIN belum tersimpan. */
+        @JavascriptInterface fun setToken(t: String) {
+            if (t.isNotEmpty() && Store.token(this@MainActivity) != t) Store.setToken(this@MainActivity, t)
+        }
+
+        @JavascriptInterface fun status(): String {
+            val c = this@MainActivity
+            val pm = c.getSystemService(POWER_SERVICE) as PowerManager
+            val next = try { Scheduler.scheduleNext(c) } catch (e: Exception) { null }
+            val notif = Build.VERSION.SDK_INT < 33 || c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            return org.json.JSONObject()
+                .put("armed", Store.armed(c))
+                .put("logged_in", Store.loggedIn(c))
+                .put("has_state", Store.state(c) != null)
+                .put("next_at", next?.atMillis ?: 0L)
+                .put("next_time", next?.time ?: "")
+                .put("last_sync", Store.lastSync(c))
+                .put("error", Store.lastError(c) ?: "")
+                .put("battery_ok", pm.isIgnoringBatteryOptimizations(c.packageName))
+                .put("notif_ok", notif)
+                .toString()
+        }
+
+        @JavascriptInterface fun fixPermissions() {
+            runOnUiThread { askNotif(); askBattery() }
         }
 
         @JavascriptInterface fun login(pin: String) {
@@ -121,6 +149,7 @@ class MainActivity : Activity() {
         setContentView(web)
         if (b != null) web.restoreState(b) else web.loadUrl(Store.server(this))
         if (Store.loggedIn(this)) Thread { SyncWorker.sync(this) }.start()
+        StandbyService.sync(this)
     }
 
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {

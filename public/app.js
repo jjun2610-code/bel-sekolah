@@ -151,6 +151,7 @@ $('#loginForm').addEventListener('submit', async (e) => {
 });
 
 async function enterApp() {
+  try { if (window.BelNative && S.token) window.BelNative.setToken(S.token); } catch {}
   $('#login').hidden = true;
   $('#app').hidden = false;
   S.tab = store.get('bel_tab') || 'bel';
@@ -293,6 +294,7 @@ function vBel() {
         <button type="button" class="chip" data-action="outlocal" aria-pressed="${local.on}">Laptop/HP ini</button>
       </div>
       <p class="sub" style="margin-top:8px">${!espOn() && !local.on ? 'Belum ada tempat bunyi yang dipilih. Bel tidak akan berbunyi.' : local.on && NAT ? 'HP ini siaga. Bel berbunyi seperti alarm walau aplikasi ditutup atau layar mati.' : local.on ? `Siaga di perangkat ini. Boleh pindah ke aplikasi lain, tetapi jangan tutup aplikasi ini dari daftar aplikasi. ${wake ? 'Layar ditahan menyala, colokkan charger.' : 'Colokkan charger dan atur layar agar tidak mati sendiri.'}` : espOn() ? 'Bel berbunyi lewat speaker ESP32.' : 'Suara hanya keluar dari perangkat ini.'}</p>
+      ${natStatus()}
     </section>
 
     <section aria-label="Bel berikutnya">
@@ -614,6 +616,17 @@ const bellEl = new Audio();
 bellEl.preload = 'auto';
 const NAT = window.BelNative || null; // ada bila dibuka dari aplikasi Android
 const local = { on: NAT ? !!NAT.armed() : store.get('bel_local') === '1', ctx: null, timer: null, beepTimer: null };
+function natStatus() {
+  if (!NAT || !local.on) return '';
+  let st; try { st = JSON.parse(NAT.status()); } catch { return ''; }
+  const bad = [];
+  if (!st.logged_in) bad.push('belum masuk di aplikasi HP, keluar lalu masuk lagi dengan PIN');
+  else if (!st.has_state) bad.push('jadwal belum terunduh dari server' + (st.error ? ` (${esc(st.error)})` : ''));
+  if (!st.notif_ok) bad.push('izin notifikasi belum diberikan');
+  if (!st.battery_ok) bad.push('penghemat baterai belum dimatikan untuk aplikasi ini');
+  const nxt = st.next_time ? `Bel berikutnya di HP: ${st.next_time} WIB.` : 'Belum ada bel terjadwal di HP.';
+  return `<p class="sub" style="margin-top:8px">${nxt}${bad.length ? ` <b>Perlu diperbaiki:</b> ${bad.join('; ')}.` : ' Semua izin sudah siap.'}</p>${st.notif_ok && st.battery_ok ? '' : '<button type="button" class="chip" data-action="natfix">Perbaiki izin</button>'}`;
+}
 const espOn = () => S.data?.config?.settings?.esp_output !== false;
 
 function getCtx() {
@@ -770,6 +783,7 @@ document.addEventListener('click', async (e) => {
       } catch (err) { toast(err.message, 'bad'); }
       return refresh(true);
     }
+    case 'natfix': try { NAT.fixPermissions(); } catch {} setTimeout(render, 4000); return;
     case 'outlocal': {
       local.on = !local.on; store.set('bel_local', local.on ? '1' : '0');
       if (NAT) { try { NAT.setArmed(local.on); } catch {} toast(local.on ? 'HP ini siaga: bel berbunyi walau aplikasi ditutup' : 'Suara HP ini dimatikan'); return render(); }

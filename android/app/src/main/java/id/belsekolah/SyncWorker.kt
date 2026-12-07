@@ -24,6 +24,7 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
                 Store.setState(c, st.toString())
                 prefetch(c, st)
                 Scheduler.scheduleNext(c)
+                StandbyService.sync(c)
                 true
             } catch (e: Exception) {
                 Store.setError(c, e.message ?: "Gagal sinkronisasi")
