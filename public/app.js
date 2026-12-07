@@ -13,6 +13,10 @@ const DURATION_PRESETS = [[5, '5 dtk'], [10, '10 dtk'], [30, '30 dtk'], [60, '1 
 
 const S = {
   token: null,
+  role: null, // 'school' | 'platform'
+  school: null,
+  appVer: null,
+  upd: null,
   tab: 'bel',
   data: null,
   offline: false,
@@ -47,6 +51,10 @@ const ICON = {
   up: '<path d="M12 16V5M7 10l5-5 5 5M5 20h14"/>',
   swap: '<path d="M4 8h13l-3-3M20 16H7l3 3"/>',
   copy: '<rect x="8" y="8" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>',
+  school: '<path d="M3 10 12 5l9 5-9 5-9-5Z"/><path d="M7 12.5V17c0 1 2.2 2 5 2s5-1 5-2v-4.5"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3"/>',
+  phone: '<rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/>',
 };
 const ic = (name, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICON[name]}</svg>`;
 
@@ -125,15 +133,17 @@ async function api(path, { method = 'POST', body } = {}) {
 function showLogin(msg) {
   $('#app').hidden = true;
   $('#login').hidden = false;
+  document.body.classList.remove('is-platform');
   const err = $('#loginError');
   err.hidden = !msg; err.textContent = msg || '';
+  $('#school').value = store.get('bel_school') || 'sekolah-utama';
   $('#pin').value = '';
-  setTimeout(() => $('#pin').focus(), 50);
+  setTimeout(() => $(store.get('bel_school') ? '#pin' : '#school').focus(), 50);
 }
 function logout(expired = false) {
   store.del('bel_token');
   try { window.BelNative?.logout(); } catch {}
-  S.token = null; S.data = null; S.sig = '';
+  S.token = null; S.data = null; S.sig = ''; S.role = null; S.school = null; local.on = false; store.set('bel_local', '0');
   previewEl.pause(); stopLocal();
   showLogin(expired ? 'Sesi berakhir. Masukkan PIN lagi.' : '');
 }
@@ -141,9 +151,11 @@ $('#loginForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const btn = e.submitter; btn.disabled = true;
   try {
-    const r = await api('/api/login', { body: { pin: $('#pin').value } });
-    S.token = r.token; store.set('bel_token', r.token);
-    try { window.BelNative?.login($('#pin').value); } catch {}
+    const slug = $('#school').value.trim().toLowerCase();
+    const r = await api('/api/login', { body: { school: slug, pin: $('#pin').value } });
+    S.token = r.token; store.set('bel_token', r.token); store.set('bel_school', slug);
+    S.role = r.role; S.school = r.school; store.set('bel_role', r.role);
+    if (r.role === 'school' && NAT) { try { typeof NAT.version === 'function' ? NAT.login(slug, $('#pin').value) : NAT.login($('#pin').value); } catch {} }
     await enterApp();
   } catch (err) {
     const el = $('#loginError'); el.hidden = false; el.textContent = err.message; $('#pin').select();
@@ -151,11 +163,16 @@ $('#loginForm').addEventListener('submit', async (e) => {
 });
 
 async function enterApp() {
-  try { if (window.BelNative && S.token) window.BelNative.setToken(S.token); } catch {}
+  try { if (NAT && S.token && S.role !== 'platform') NAT.setToken(S.token); } catch {}
   $('#login').hidden = true;
   $('#app').hidden = false;
-  S.tab = store.get('bel_tab') || 'bel';
+  const plat = S.role === 'platform';
+  document.body.classList.toggle('is-platform', plat);
+  $('#platformOut').hidden = !plat;
+  S.tab = plat ? 'sekolah' : (TABS.some((x) => x[0] === store.get('bel_tab')) ? store.get('bel_tab') : 'bel');
+  renderHeader();
   renderTabs();
+  loadAppVersion();
   await refresh(true);
   schedulePoll();
 }
@@ -163,8 +180,20 @@ async function enterApp() {
 /* ---------------------------------------------------------------- data */
 async function refresh(force = false) {
   if (!S.token) return;
+  if (S.role === 'platform') {
+    try {
+      const d = await api('/api/platform', { body: { op: 'list' } });
+      S.offline = false; S.data = d;
+      const sig = JSON.stringify(d);
+      const typing = view.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName);
+      if ((force || sig !== S.sig) && !typing && !sheet.open) { S.sig = sig; render(); }
+      renderBanner();
+    } catch (err) { if (S.token) { S.offline = true; renderBanner(err.message); } }
+    return;
+  }
   try {
     const d = await api('/api/state?logs=50', { method: 'GET' });
+    if (d.school) { S.school = d.school; renderHeader(); }
     S.offline = false;
     S.data = d;
     if (NAT) { const nv = `${d.config?.version}|${d.audio?.length}`; if (nv !== S.natVer) { S.natVer = nv; try { NAT.sync(); } catch {} } }
@@ -193,6 +222,7 @@ setInterval(tickNext, 15000);
 function renderBanner(offlineMsg) {
   const b = $('#banner');
   const d = S.data?.device;
+  if (S.role === 'platform' && !S.offline) { b.hidden = true; return; }
   if (S.offline) { b.hidden = false; b.className = 'banner banner--bad'; b.textContent = `${offlineMsg || 'Tidak ada koneksi.'} Data yang tampil mungkin belum terbaru.`; return; }
   if (!d) { b.hidden = false; b.className = 'banner'; b.textContent = 'ESP32 belum pernah terhubung. Nyalakan modul bel dan pastikan Wi-Fi sekolah tersedia.'; return; }
   if (!d.online) { b.hidden = false; b.className = 'banner banner--bad'; b.textContent = `ESP32 offline sejak ${ago(d.last_seen)}. Jadwal tetap berjalan dari memori modul, tetapi bel manual tidak bisa dikirim.`; return; }
@@ -206,18 +236,24 @@ function renderPill() {
 }
 
 /* ---------------------------------------------------------------- navigasi */
-const TABS = [['bel', 'Bel', 'bell'], ['jadwal', 'Jadwal', 'cal'], ['suara', 'Suara', 'music'], ['status', 'Status', 'chip']];
+const TABS = [['bel', 'Bel', 'bell'], ['jadwal', 'Jadwal', 'cal'], ['suara', 'Suara', 'music'], ['status', 'Status', 'chip'], ['setelan', 'Setelan', 'gear']];
+const PLATFORM_TABS = [['sekolah', 'Sekolah', 'school']];
 function renderTabs() {
-  document.querySelectorAll('.tabs button').forEach((b, i) => {
-    const [id, label, icon] = TABS[i];
-    b.dataset.tab = id;
-    b.innerHTML = `${ic(icon)}<span>${label}</span>`;
-    b.toggleAttribute('aria-current', S.tab === id);
-    if (S.tab === id) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
-  });
+  const list = S.role === 'platform' ? PLATFORM_TABS : TABS;
+  const nav = $('#tabs');
+  nav.style.setProperty('--tab-count', list.length);
+  nav.innerHTML = list.map(([id, label, icon]) => `<button type="button" data-action="tab" data-tab="${id}"${S.tab === id ? ' aria-current="page"' : ''}>${ic(icon)}<span>${label}</span></button>`).join('');
+}
+function renderHeader() {
+  $('#schoolTitle').textContent = S.role === 'platform' ? 'Admin Bel Sekolah' : S.school?.name || 'Bel Sekolah';
+  const sub = $('#schoolSub');
+  const t = S.role === 'platform' ? 'Kelola semua sekolah' : [S.school?.city, S.school?.slug].filter(Boolean).join(' · ');
+  sub.hidden = !t; sub.textContent = t;
+  document.title = S.role === 'platform' ? 'Admin Bel Sekolah' : S.school?.name ? `${S.school.name} · Bel Sekolah` : 'Bel Sekolah';
+  $('#appBtn').hidden = Boolean(NAT) || S.role === 'platform' || /iphone|ipad|ipod/i.test(navigator.userAgent);
 }
 function setTab(t) {
-  if (!TABS.some((x) => x[0] === t)) return;
+  if (!(S.role === 'platform' ? PLATFORM_TABS : TABS).some((x) => x[0] === t)) return;
   S.tab = t; store.set('bel_tab', t); renderTabs(); render(); window.scrollTo(0, 0); view.focus({ preventScroll: true });
 }
 
@@ -263,7 +299,7 @@ function tickNext() { const el = $('#next'); if (el && S.tab === 'bel' && S.data
 /* ---------------------------------------------------------------- render */
 function render() {
   if (!S.data) { view.innerHTML = '<p class="muted">Memuat…</p>'; return; }
-  view.innerHTML = { bel: vBel, jadwal: vJadwal, suara: vSuara, status: vStatus }[S.tab]();
+  view.innerHTML = { bel: vBel, jadwal: vJadwal, suara: vSuara, status: vStatus, setelan: vSetelan, sekolah: vPlatform }[S.tab]();
   renderPill(); renderBanner();
 }
 
@@ -286,7 +322,7 @@ function vBel() {
   const ct = c && CMD_TEXT[c.status];
   const playing = S.data.device?.playing;
   const online = S.data.device?.online;
-  return `<div class="view">
+  return `<div class="view v-bel">
     <section aria-label="Tempat bunyi">
       <h2 class="sub" style="margin-bottom:8px">Bel berbunyi di</h2>
       <div class="chips" role="group" aria-label="Tempat bunyi">
@@ -321,7 +357,7 @@ function vBel() {
         <button class="stop ${playing ? 'live' : ''}" type="button" data-action="stop">${ic('stop', 'fill')} STOP</button>
       </div>
     </section>
-    ${installEvt ? vInstall() : ''}
+    ${NAT ? '' : vApp()}
   </div>`;
 }
 
@@ -345,7 +381,7 @@ function vJadwal() {
     </li>`;
   }).join('');
 
-  return `<div class="view">
+  return `<div class="view wide">
     <section>
       <div class="head"><div><h2 class="h2">Jadwal bel</h2><p class="sub">Jam memakai waktu WIB, format 24 jam.</p></div></div>
       <div class="seg" role="group" aria-label="Pilih profil hari">${PROFILES.map(([id, l]) => `<button type="button" data-action="profile" data-p="${id}" aria-pressed="${p === id}">${l}</button>`).join('')}</div>
@@ -406,7 +442,7 @@ function vSuara() {
       </div>
     </li>`).join('');
   const up = S.upload;
-  return `<div class="view">
+  return `<div class="view wide">
     <section>
       <div class="head"><div><h2 class="h2">Unggah suara atau musik</h2><p class="sub">File .mp3 atau .wav, maksimal ${lim.max_audio_bytes / 1024 / 1024} MB. Setelah terunggah, ESP32 mengunduhnya otomatis ke memorinya.</p></div></div>
       <form id="upForm" class="drop">
@@ -452,7 +488,7 @@ function vStatus() {
       <div><dt>Pemutar</dt><dd>${d.playing ? '<span class="badge badge--warn">Berbunyi: ' + esc(d.playing_label || '') + '</span>' : 'Diam'}</dd></div>
     </dl>`;
   }
-  return `<div class="view">
+  return `<div class="view v-status">
     <section><div class="head"><div><h2 class="h2">Perangkat ESP32</h2></div></div>${dev}</section>
     <section>
       <div class="head"><div><h2 class="h2">Volume</h2><p class="sub">Berlaku untuk semua bel. Disimpan di modul setelah sinkronisasi.</p></div><b class="num" id="volOut">${vol}%</b></div>
@@ -462,26 +498,158 @@ function vStatus() {
       <div class="head"><div><h2 class="h2">Riwayat bel</h2><p class="sub">50 kejadian terakhir (waktu WIB).</p></div></div>
       ${logs ? `<div style="border-top:1px solid var(--line)">${logs}</div>` : '<div class="empty"><b>Belum ada riwayat.</b>Kejadian bel dan unggahan suara akan muncul di sini.</div>'}
     </section>
-    ${vInstall()}
-    <section><button class="btn btn-block" type="button" data-action="logout">Keluar</button></section>
   </div>`;
 }
 
-/* ---- pasang sebagai aplikasi ---- */
-let installEvt = null;
-window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; if (S.data) render(); });
-window.addEventListener('appinstalled', () => { installEvt = null; toast('Aplikasi terpasang'); if (S.data) render(); });
-const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-function vInstall() {
-  if (isStandalone()) return '';
-  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
-  const body = installEvt
-    ? '<button class="btn btn-primary btn-block" type="button" data-action="install">Pasang aplikasi</button>'
-    : ios
-      ? '<p class="sub">Ketuk tombol Bagikan (kotak dengan panah ke atas) di Safari, lalu pilih <b>Tambah ke Layar Utama</b>.</p>'
-      : '<p class="sub">Buka menu browser (titik tiga di pojok kanan atas), lalu pilih <b>Pasang aplikasi</b> atau <b>Tambahkan ke layar utama</b>.</p>';
-  return `<section><div class="head"><div><h2 class="h2">Pasang aplikasi</h2><p class="sub">Punya ikon sendiri dan terbuka di jendela sendiri, tanpa membuka browser.</p></div></div>${body}</section>`;
+/* ---- Aplikasi HP (APK Android) & pembaruan ---- */
+const APK_URL = 'https://github.com/jjun2610-code/bel-sekolah/releases/download/apk-latest/bel-sekolah.apk';
+const isIos = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
+function curVersion() { try { return NAT && typeof NAT.version === 'function' ? JSON.parse(NAT.version()) : null; } catch { return null; } }
+async function loadAppVersion() {
+  try {
+    const r = await fetch('/app-version.json', { cache: 'no-store' });
+    if (r.ok) { S.appVer = await r.json(); renderUpdateBar(); if (S.data && ['setelan', 'bel'].includes(S.tab)) render(); }
+  } catch { /* offline: abaikan */ }
 }
+setInterval(loadAppVersion, 30 * 60 * 1000);
+const updateAvailable = () => { const c = curVersion(); return Boolean(c && S.appVer && Number(S.appVer.versionCode) > Number(c.code)); };
+function updateButton(cls = 'btn btn-primary') {
+  const u = S.upd;
+  if (u?.busy) return `<button class="${cls}" type="button" disabled>Mengunduh ${u.pct ?? 0}%</button>`;
+  return `<button class="${cls}" type="button" data-action="update">Update Sekarang</button>`;
+}
+function renderUpdateBar() {
+  const bar = $('#updateBar');
+  if (!bar) return;
+  if (!updateAvailable() || S.role === 'platform') { bar.hidden = true; return; }
+  bar.hidden = false;
+  bar.innerHTML = `<span><b>Versi ${esc(S.appVer.versionName)} tersedia.</b> Login dan pengaturan tetap aman.</span>${updateButton('btn btn-sm btn-primary')}`;
+}
+function vApp() {
+  const v = S.appVer;
+  if (NAT) {
+    const c = curVersion();
+    if (!c) return '';
+    return `<section><div class="head"><div><h2 class="h2">Aplikasi HP</h2><p class="sub">Versi terpasang ${esc(c.name)}${v ? `, versi terbaru ${esc(v.versionName)}` : ''}.</p></div></div>
+      ${updateAvailable() ? `<p class="sub" style="margin-bottom:12px">${esc(v.notes || 'Ada pembaruan. Tekan tombol di bawah, lalu ikuti pemasangan Android. Aplikasi lama tidak perlu dihapus.')}</p>${updateButton('btn btn-primary btn-block')}` : '<span class="badge badge--ok">Sudah versi terbaru</span>'}</section>`;
+  }
+  if (isIos()) return `<section><div class="head"><div><h2 class="h2">Aplikasi HP</h2><p class="sub">Aplikasi Android (APK) belum tersedia untuk iPhone. Di Safari, ketuk Bagikan lalu <b>Tambah ke Layar Utama</b>.</p></div></div></section>`;
+  return `<section><div class="head"><div><h2 class="h2">Aplikasi HP</h2><p class="sub">Aplikasi Android (APK). Bel berbunyi seperti alarm walau aplikasi ditutup${v ? `. Versi ${esc(v.versionName)}` : ''}.</p></div></div>
+    <a class="btn btn-primary btn-block btn-link" href="${APK_URL}" download>${ic('phone')} Aplikasi HP</a>
+    <p class="sub" style="margin-top:10px">Buka file yang terunduh, lalu izinkan <b>Pasang dari sumber tidak dikenal</b> bila Android menanyakannya. Pembaruan berikutnya cukup lewat tombol <b>Update Sekarang</b> di dalam aplikasi, tanpa menghapus yang lama.</p></section>`;
+}
+async function doUpdate() {
+  if (!NAT || S.upd?.busy) return;
+  const st = () => { try { return JSON.parse(NAT.updateStatus()); } catch { return { state: 'error', error: 'Gagal membaca status' }; } };
+  const install = () => {
+    let r = 'belum_siap'; try { r = NAT.updateInstall(); } catch {}
+    if (r === 'perlu_izin') toast('Izinkan "Pasang aplikasi dari sumber ini", kembali ke sini, lalu tekan Update Sekarang lagi.', 'warn');
+    else if (r !== 'ok') toast('Berkas pembaruan belum siap. Coba lagi.', 'bad');
+  };
+  if (st().state === 'ready') return install();
+  S.upd = { busy: true, pct: 0 };
+  try { NAT.updateStart(); } catch { S.upd = null; return toast('Pembaruan tidak tersedia di aplikasi ini. Pasang ulang dari tombol Aplikasi HP.', 'bad'); }
+  const refreshUi = () => { renderUpdateBar(); if (S.data && ['setelan', 'bel'].includes(S.tab)) render(); };
+  const tick = () => {
+    const x = st();
+    if (x.state === 'downloading') { S.upd.pct = x.pct; refreshUi(); return setTimeout(tick, 400); }
+    S.upd = null; refreshUi();
+    if (x.state === 'ready') return install();
+    toast(`Gagal mengunduh pembaruan: ${x.error || 'periksa internet'}`, 'bad');
+  };
+  refreshUi(); tick();
+}
+
+/* ---- tab Setelan (sekolah) ---- */
+function vSetelan() {
+  const sc = S.school || {};
+  return `<div class="view v-setelan">
+    <section>
+      <div class="head"><div><h2 class="h2">Identitas sekolah</h2><p class="sub">Tampil di judul aplikasi.</p></div></div>
+      <dl class="kv">
+        <div><dt>Nama sekolah</dt><dd>${esc(sc.name || '–')}</dd></div>
+        <div><dt>Kota</dt><dd>${esc(sc.city || '–')}</dd></div>
+        <div><dt>Kode sekolah</dt><dd class="num">${esc(sc.slug || '–')}</dd></div>
+      </dl>
+      <div style="margin-top:14px"><button class="btn" type="button" data-action="editschool">${ic('edit')} Ubah identitas</button></div>
+    </section>
+    <section>
+      <div class="head"><div><h2 class="h2">Keamanan</h2><p class="sub">Ganti PIN secara berkala. Semua perangkat yang sedang masuk harus masuk lagi dengan PIN baru.</p></div></div>
+      <button class="btn" type="button" data-action="changepin">${ic('key')} Ganti PIN</button>
+    </section>
+    <section>
+      <div class="head"><div><h2 class="h2">Kunci perangkat ESP32</h2><p class="sub">ESP32 memakai kunci ini untuk terhubung ke data sekolah Anda saja. Membuat kunci baru memutus ESP32 lama sampai firmware-nya diisi kunci baru.</p></div></div>
+      <button class="btn" type="button" data-action="rotatekey">${ic('chip')} Buat kunci baru</button>
+    </section>
+    ${vApp()}
+    <section class="full flat"><button class="btn btn-block" type="button" data-action="logout">Keluar</button></section>
+  </div>`;
+}
+function copyBox(label, text) {
+  return `<div class="field"><span class="field__label">${esc(label)}</span><div class="codebox"><span>${esc(text)}</span><button class="btn btn-sm" type="button" data-action="copy" data-text="${esc(text)}">${ic('copy')} Salin</button></div></div>`;
+}
+function editSchoolSheet() {
+  const sc = S.school || {};
+  openSheet(`<h2>Ubah identitas sekolah</h2>
+    <form id="schoolForm" class="fields">
+      <label class="field"><span class="field__label">Nama sekolah</span><input id="scName" type="text" maxlength="80" value="${esc(sc.name || '')}" required></label>
+      <label class="field"><span class="field__label">Kota (boleh kosong)</span><input id="scCity" type="text" maxlength="60" value="${esc(sc.city || '')}"></label>
+      <p id="scErr" class="error" role="alert" hidden></p>
+      <div class="sheet__actions"><button class="btn" type="button" data-close>Batal</button><button class="btn btn-primary" type="submit">Simpan</button></div>
+    </form>`);
+}
+function changePinSheet() {
+  openSheet(`<h2>Ganti PIN</h2>
+    <form id="pinForm" class="fields" autocomplete="off">
+      <label class="field"><span class="field__label">PIN lama</span><input id="pinOld" type="password" inputmode="numeric" class="plain" maxlength="64" required></label>
+      <label class="field"><span class="field__label">PIN baru (6–12 angka)</span><input id="pinNew" type="password" inputmode="numeric" class="plain" pattern="[0-9]{6,12}" maxlength="12" required></label>
+      <label class="field"><span class="field__label">Ulangi PIN baru</span><input id="pinNew2" type="password" inputmode="numeric" class="plain" maxlength="12" required></label>
+      <p id="pinErr" class="error" role="alert" hidden></p>
+      <div class="sheet__actions"><button class="btn" type="button" data-close>Batal</button><button class="btn btn-primary" type="submit">Simpan PIN</button></div>
+    </form>`);
+}
+function secretSheet(title, note, boxes) {
+  openSheet(`<h2>${esc(title)}</h2><p class="sub">${esc(note)}</p>${boxes.map(([l, t]) => copyBox(l, t)).join('')}<div class="sheet__actions"><button class="btn btn-primary" type="button" data-close>Sudah saya simpan</button></div>`);
+}
+
+/* ---- admin platform: kelola sekolah ---- */
+function vPlatform() {
+  const list = S.data?.schools || [];
+  const rows = list.map((x) => `<div class="schoolrow">
+      <div class="row__main">
+        <div class="row__title">${esc(x.name)} ${x.active ? '' : '<span class="badge badge--bad">Nonaktif</span>'}</div>
+        <div class="row__sub">Kode: <b class="num">${esc(x.slug)}</b>${x.city ? ' · ' + esc(x.city) : ''}</div>
+        <div class="schoolrow__meta">
+          <span class="badge ${x.device_online ? 'badge--ok' : ''}">ESP32 ${x.device_online ? 'online' : x.device_last_seen ? 'offline ' + esc(ago(x.device_last_seen)) : 'belum terhubung'}</span>
+          <span class="badge">${x.schedules} jadwal</span><span class="badge">${x.audios} nada</span>
+          ${x.custom_pin || !x.is_default ? '' : '<span class="badge badge--warn">Memakai PIN awal</span>'}
+        </div>
+      </div>
+      <div class="row__actions">
+        <button class="icon-btn" type="button" data-action="pschreset" data-id="${x.id}" aria-label="Reset PIN ${esc(x.name)}" title="Reset PIN">${ic('key')}</button>
+        ${x.is_default ? '' : `<button class="btn btn-sm" type="button" data-action="pschactive" data-id="${x.id}" data-on="${x.active ? '0' : '1'}">${x.active ? 'Nonaktifkan' : 'Aktifkan'}</button>
+        <button class="icon-btn icon-btn--danger" type="button" data-action="pschdel" data-id="${x.id}" aria-label="Hapus ${esc(x.name)}" title="Hapus">${ic('trash')}</button>`}
+      </div>
+    </div>`).join('');
+  return `<div class="view v-sekolah">
+    <section class="full">
+      <div class="head"><div><h2 class="h2">Sekolah terdaftar (${list.length})</h2><p class="sub">Setiap sekolah punya akun, jadwal, nada, dan perangkat ESP32 sendiri. Data antar sekolah terpisah.</p></div><button class="btn btn-primary" type="button" data-action="pschnew">${ic('plus')} Tambah sekolah</button></div>
+      ${rows ? `<div style="border-top:1px solid var(--line)">${rows}</div>` : '<div class="empty"><b>Belum ada sekolah.</b></div>'}
+    </section>
+  </div>`;
+}
+function newSchoolSheet() {
+  openSheet(`<h2>Tambah sekolah</h2>
+    <form id="newSchoolForm" class="fields" autocomplete="off">
+      <label class="field"><span class="field__label">Nama sekolah</span><input id="nsName" type="text" maxlength="80" placeholder="contoh: SMP Negeri 1 Contoh" required></label>
+      <label class="field"><span class="field__label">Kota (boleh kosong)</span><input id="nsCity" type="text" maxlength="60"></label>
+      <label class="field"><span class="field__label">Kode sekolah (boleh kosong, dibuat otomatis dari nama)</span><input id="nsSlug" type="text" class="plain" maxlength="40" autocapitalize="none" placeholder="contoh: smpn1-contoh"></label>
+      <label class="field"><span class="field__label">PIN awal (boleh kosong, dibuat otomatis 6 angka)</span><input id="nsPin" type="text" inputmode="numeric" class="plain" maxlength="12" pattern="[0-9]{6,12}"></label>
+      <p id="nsErr" class="error" role="alert" hidden></p>
+      <div class="sheet__actions"><button class="btn" type="button" data-close>Batal</button><button class="btn btn-primary" type="submit">Buat sekolah</button></div>
+    </form>`);
+}
+
 function fmtUptime(s) { const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60); return d ? `${d} hari ${h} jam` : h ? `${h} jam ${m} menit` : `${m} menit`; }
 
 /* ---------------------------------------------------------------- dialog */
@@ -751,6 +919,7 @@ async function sendCommand(body, okMsg) {
 }
 
 document.addEventListener('click', async (e) => {
+  if (e.target.closest('[data-close]')) return closeSheet();
   const el = e.target.closest('[data-action]');
   if (!el || el.tagName === 'SELECT' || el.type === 'checkbox') return;
   const a = el.dataset.action; const id = el.dataset.id;
@@ -770,11 +939,37 @@ document.addEventListener('click', async (e) => {
       stopLocal();
       if (espOn()) return sendCommand({ type: 'stop' }, 'Perintah STOP dikirim');
       return toast('Dihentikan');
-    case 'install': {
-      const ev = installEvt; if (!ev) return;
-      ev.prompt();
-      try { await ev.userChoice; } catch {}
-      installEvt = null; return render();
+    case 'update': return doUpdate();
+    case 'copy': {
+      try { await navigator.clipboard.writeText(el.dataset.text); toast('Disalin'); }
+      catch { toast('Tidak bisa menyalin. Salin manual dari kotak.', 'warn'); }
+      return;
+    }
+    case 'editschool': return editSchoolSheet();
+    case 'changepin': return changePinSheet();
+    case 'rotatekey': {
+      if (!(await confirmSheet('Buat kunci perangkat baru?', 'ESP32 yang sekarang berhenti terhubung sampai Anda mengisi kunci baru ini di firmware dan mengunggahnya ulang.', 'Buat kunci baru'))) return;
+      try { const r = await api('/api/school', { body: { op: 'rotate_device_key' } }); secretSheet('Kunci perangkat baru', 'Simpan sekarang. Kunci ini hanya ditampilkan sekali.', [['DEVICE_KEY', r.device_key]]); } catch (err) { toast(err.message, 'bad'); }
+      return;
+    }
+    case 'pschnew': return newSchoolSheet();
+    case 'pschreset': {
+      const x = S.data.schools.find((q) => q.id === id);
+      if (!(await confirmSheet(`Reset PIN ${x.name}?`, 'PIN lama tidak berlaku lagi dan semua perangkat sekolah itu harus masuk ulang.', 'Reset PIN'))) return;
+      try { const r = await api('/api/platform', { body: { op: 'reset_pin', id } }); secretSheet(`PIN baru ${x.name}`, 'Berikan ke admin sekolah. PIN hanya ditampilkan sekali.', [['Kode sekolah', x.slug], ['PIN', r.pin]]); await refresh(true); } catch (err) { toast(err.message, 'bad'); }
+      return;
+    }
+    case 'pschactive': {
+      try { await api('/api/platform', { body: { op: 'set_active', id, active: el.dataset.on === '1' } }); toast(el.dataset.on === '1' ? 'Sekolah diaktifkan' : 'Sekolah dinonaktifkan'); await refresh(true); } catch (err) { toast(err.message, 'bad'); }
+      return;
+    }
+    case 'pschdel': {
+      const x = S.data.schools.find((q) => q.id === id);
+      openSheet(`<h2>Hapus ${esc(x.name)}?</h2><p>Semua jadwal, nada, dan riwayat sekolah ini ikut terhapus dan tidak bisa dikembalikan. Ketik kode sekolah <b>${esc(x.slug)}</b> untuk melanjutkan.</p>
+        <form id="delSchoolForm" class="fields" data-id="${x.id}" data-slug="${esc(x.slug)}"><input id="dsConfirm" type="text" class="plain" autocomplete="off" autocapitalize="none" placeholder="${esc(x.slug)}" required>
+        <p id="dsErr" class="error" role="alert" hidden></p>
+        <div class="sheet__actions"><button class="btn" type="button" data-close>Batal</button><button class="btn btn-danger" type="submit">Hapus permanen</button></div></form>`);
+      return;
     }
     case 'outesp': {
       try {
@@ -849,6 +1044,32 @@ document.addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = $('#upFile').files[0]; if (!f) return;
     await uploadAudio(f, $('#upName').value.trim());
+  } else if (e.target.id === 'schoolForm') {
+    e.preventDefault();
+    try { const r = await api('/api/school', { body: { op: 'update', name: $('#scName').value, city: $('#scCity').value } }); S.school = { ...S.school, ...r.school }; renderHeader(); closeSheet(); toast('Identitas disimpan'); render(); }
+    catch (err) { const el = $('#scErr'); el.hidden = false; el.textContent = err.message; }
+  } else if (e.target.id === 'pinForm') {
+    e.preventDefault();
+    const err = (m) => { const el = $('#pinErr'); el.hidden = false; el.textContent = m; };
+    if ($('#pinNew').value !== $('#pinNew2').value) return err('PIN baru dan ulangannya tidak sama');
+    try {
+      const r = await api('/api/school', { body: { op: 'change_pin', old_pin: $('#pinOld').value, new_pin: $('#pinNew').value } });
+      S.token = r.token; store.set('bel_token', r.token);
+      try { if (NAT) { NAT.setToken(r.token); if (typeof NAT.version === 'function') NAT.login(S.school.slug, $('#pinNew').value); } } catch {}
+      closeSheet(); toast('PIN diganti');
+    } catch (e2) { err(e2.message); }
+  } else if (e.target.id === 'newSchoolForm') {
+    e.preventDefault();
+    try {
+      const r = await api('/api/platform', { body: { op: 'create', name: $('#nsName').value, city: $('#nsCity').value, slug: $('#nsSlug').value, pin: $('#nsPin').value } });
+      secretSheet(`Sekolah ${r.school.name} dibuat`, 'Berikan ke admin sekolah. PIN dan kunci perangkat hanya ditampilkan sekali.', [['Kode sekolah', r.school.slug], ['PIN', r.pin], ['DEVICE_KEY (untuk ESP32)', r.device_key]]);
+      refresh(true);
+    } catch (err) { const el = $('#nsErr'); el.hidden = false; el.textContent = err.message; }
+  } else if (e.target.id === 'delSchoolForm') {
+    e.preventDefault();
+    const f = e.target;
+    try { await api('/api/platform', { body: { op: 'delete', id: f.dataset.id, confirm: $('#dsConfirm').value.trim() } }); closeSheet(); toast('Sekolah dihapus'); await refresh(true); }
+    catch (err) { const el = $('#dsErr'); el.hidden = false; el.textContent = err.message; }
   } else if (e.target.id === 'ovForm') {
     e.preventDefault();
     try { await api('/api/schedule', { body: { op: 'set_override', date: $('#ovDate').value, profile: $('#ovProfile').value } }); toast('Tanggal khusus disimpan'); await refresh(true); } catch (err) { toast(err.message, 'bad'); }
@@ -860,6 +1081,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').cat
 (async function boot() {
   S.token = store.get('bel_token');
   if (!S.token) return showLogin();
-  try { await api('/api/login', { method: 'GET' }); await enterApp(); }
-  catch (err) { if (S.token) { /* jaringan mati: tetap buka dengan token tersimpan */ await enterApp(); } else showLogin(); }
+  S.role = store.get('bel_role');
+  try { const r = await api('/api/login', { method: 'GET' }); S.role = r.role; S.school = r.school; store.set('bel_role', r.role); await enterApp(); }
+  catch (err) { if (S.token) { /* jaringan mati: tetap buka dengan token tersimpan */ S.role = S.role || 'school'; await enterApp(); } else showLogin(); }
 })();

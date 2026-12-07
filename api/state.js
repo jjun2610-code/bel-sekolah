@@ -6,15 +6,15 @@ import { audioToClient, entryToClient, isOnline, ONLINE_WINDOW_S } from '../lib/
 
 // GET /api/state?logs=30  -> semua data yang dibutuhkan aplikasi dalam satu panggilan.
 // Sekaligus menandai "admin sedang aktif" supaya ESP32 polling lebih sering.
-export default api({ methods: ['GET'], auth: 'admin' }, async ({ db, query }) => {
+export default api({ methods: ['GET'], auth: 'admin' }, async ({ db, query, school }) => {
   const now = new Date();
   const iso = now.toISOString();
   const logLimit = Math.min(Math.max(parseInt(query.logs ?? '30', 10) || 0, 0), 200);
 
-  await db.from('bell_config').update({ admin_seen_at: iso }).eq('id', 1);
+  await db.from('bell_config').update({ admin_seen_at: iso });
 
   const [cfgR, schedR, audioR, devR, cmdR, daR, logR] = await Promise.all([
-    db.from('bell_config').select('*').eq('id', 1).single(),
+    db.from('bell_config').select('*').single(),
     db.from('bell_schedule').select('*').order('time_hhmm'),
     db.from('audio_library').select('*').eq('ready', true).order('track_no'),
     db.from('device_status').select('*').order('last_seen', { ascending: false }).limit(1),
@@ -52,6 +52,7 @@ export default api({ methods: ['GET'], auth: 'admin' }, async ({ db, query }) =>
 
   return {
     server_time: iso,
+    school: { name: school.name, city: school.city, slug: school.slug },
     today: wibParts(now),
     limits: { max_audio_bytes: MAX_AUDIO_BYTES, max_tracks: MAX_TRACKS, online_window_s: ONLINE_WINDOW_S },
     config: { version: Number(cfg.version), profile_map: cfg.profile_map, overrides: cfg.overrides, settings: { ...cfg.settings, mode: cfg.settings?.mode === 'manual' ? 'manual' : 'auto', esp_output: cfg.settings?.esp_output !== false } },

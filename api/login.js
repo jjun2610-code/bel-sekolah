@@ -1,35 +1,56 @@
 import { api, clientIp } from '../lib/http.js';
 import { HttpError, must } from '../lib/errors.js';
-import { checkPin, requireAdmin, signToken } from '../lib/auth.js';
+import { DEFAULT_SLUG, PLATFORM_SLUG, checkPlatformPin, checkSchoolPin, requireSession, signToken } from '../lib/auth.js';
 
 const MAX_FAILS = 5;
 const LOCK_MIN = 5;
 const WINDOW_MIN = 15;
 
-// GET  -> cek apakah token masih berlaku
-// POST -> { pin } -> { token, expires_at }
-export default api({ methods: ['GET', 'POST'] }, async ({ req, body, db }) => {
+const publicSchool = (s) => ({ name: s.name, city: s.city, slug: s.slug });
+
+// GET  -> cek apakah token masih berlaku (+ identitas sekolah)
+// POST -> { school: kode sekolah, pin } -> { token, expires_at, role, school }
+//         kode "admin" = admin platform. Tanpa kode -> sekolah utama (kompatibel dengan aplikasi lama).
+export default api({ methods: ['GET', 'POST'] }, async ({ req, body, raw }) => {
   if (req.method === 'GET') {
-    requireAdmin(req);
-    return { valid: true };
+    try {
+      const s = await requireSession(req, raw, 'school');
+      return { valid: true, role: 'school', school: publicSchool(s.school) };
+    } catch (e) {
+      if (e.status !== 401) throw e;
+      await requireSession(req, raw, 'platform');
+      return { valid: true, role: 'platform', school: null };
+    }
   }
 
   const ip = clientIp(req);
   const now = Date.now();
-  const row = must(await db.from('login_attempts').select('*').eq('ip', ip).maybeSingle());
+  const row = must(await raw.from('login_attempts').select('*').eq('ip', ip).maybeSingle());
 
   if (row?.locked_until && new Date(row.locked_until).getTime() > now) {
     const secs = Math.ceil((new Date(row.locked_until).getTime() - now) / 1000);
     throw new HttpError(429, `Terlalu banyak percobaan. Coba lagi dalam ${Math.ceil(secs / 60)} menit.`, { retryAfter: secs });
   }
 
+  const slug = (typeof body.school === 'string' && body.school.trim() ? body.school : DEFAULT_SLUG).trim().toLowerCase().slice(0, 40);
   const pin = typeof body.pin === 'string' ? body.pin : '';
-  if (!pin || pin.length > 64 || !checkPin(pin)) {
+  let ok = false;
+  let school = null;
+  if (pin && pin.length <= 64) {
+    if (slug === PLATFORM_SLUG) ok = checkPlatformPin(pin);
+    else {
+      school = must(await raw.from('schools').select('*').eq('slug', slug).maybeSingle());
+      ok = Boolean(school) && checkSchoolPin(school, pin);
+      if (ok && !school.active) throw new HttpError(403, 'Akun sekolah dinonaktifkan. Hubungi admin.');
+    }
+  }
+
+  if (!ok) {
     const fresh = !row || now - new Date(row.first_at).getTime() > WINDOW_MIN * 60000;
     const fails = (fresh ? 0 : row.fails) + 1;
     const lock = fails >= MAX_FAILS;
     must(
-      await db.from('login_attempts').upsert(
+      await raw.from('login_attempts').upsert(
         {
           ip,
           fails: lock ? 0 : fails,
@@ -39,10 +60,14 @@ export default api({ methods: ['GET', 'POST'] }, async ({ req, body, db }) => {
         { onConflict: 'ip' },
       ),
     );
-    throw new HttpError(401, lock ? `PIN salah. Login dikunci ${LOCK_MIN} menit.` : `PIN salah. Sisa percobaan: ${MAX_FAILS - fails}.`);
+    throw new HttpError(401, lock ? `Kode sekolah atau PIN salah. Login dikunci ${LOCK_MIN} menit.` : `Kode sekolah atau PIN salah. Sisa percobaan: ${MAX_FAILS - fails}.`);
   }
 
-  if (row) await db.from('login_attempts').delete().eq('ip', ip);
-  const { token, exp } = signToken();
-  return { token, expires_at: exp };
+  if (row) await raw.from('login_attempts').delete().eq('ip', ip);
+  if (slug === PLATFORM_SLUG) {
+    const { token, exp } = signToken('platform');
+    return { token, expires_at: exp, role: 'platform', school: null };
+  }
+  const { token, exp } = signToken('school', school);
+  return { token, expires_at: exp, role: 'school', school: publicSchool(school) };
 });

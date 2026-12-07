@@ -21,9 +21,13 @@
     <form id="loginForm" class="login__box" autocomplete="off">
       <svg class="login__mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 17h12l-1.5-2V10a4.5 4.5 0 0 0-9 0v5L6 17Z"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>
       <h1>Bel Sekolah</h1>
-      <p class="muted">Masukkan PIN admin untuk mengatur bel.</p>
+      <p class="muted">Masuk dengan kode sekolah dan PIN dari admin.</p>
       <label class="field">
-        <span class="field__label">PIN admin</span>
+        <span class="field__label">Kode sekolah</span>
+        <input id="school" name="school" type="text" class="plain" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next" maxlength="40" placeholder="contoh: smp-negeri-1" required>
+      </label>
+      <label class="field">
+        <span class="field__label">PIN</span>
         <input id="pin" name="pin" type="password" inputmode="numeric" autocomplete="current-password" enterkeyhint="go" maxlength="64" required>
       </label>
       <p id="loginError" class="error" role="alert" hidden></p>
@@ -34,17 +38,20 @@
   <!-- Aplikasi -->
   <div id="app" hidden>
     <header class="top">
-      <h1 class="top__title">Bel Sekolah</h1>
-      <button id="devicePill" class="pill" type="button" data-action="tab" data-tab="status" aria-label="Status perangkat ESP32"></button>
+      <div class="top__brand">
+        <h1 class="top__title" id="schoolTitle">Bel Sekolah</h1>
+        <p class="top__sub" id="schoolSub" hidden></p>
+      </div>
+      <div class="top__actions">
+        <a id="appBtn" class="btn btn-sm btn-app" href="https://github.com/jjun2610-code/bel-sekolah/releases/download/apk-latest/bel-sekolah.apk" download hidden>Aplikasi HP</a>
+        <button id="devicePill" class="pill" type="button" data-action="tab" data-tab="status" aria-label="Status perangkat ESP32"></button>
+        <button id="platformOut" class="btn btn-sm" type="button" data-action="logout" hidden>Keluar</button>
+      </div>
     </header>
+    <div id="updateBar" class="banner banner--update" role="status" hidden></div>
     <div id="banner" class="banner" role="status" hidden></div>
     <main id="view" tabindex="-1"></main>
-    <nav class="tabs" aria-label="Menu utama">
-      <button type="button" data-action="tab" data-tab="bel"></button>
-      <button type="button" data-action="tab" data-tab="jadwal"></button>
-      <button type="button" data-action="tab" data-tab="suara"></button>
-      <button type="button" data-action="tab" data-tab="status"></button>
-    </nav>
+    <nav class="tabs" id="tabs" aria-label="Menu utama"></nav>
   </div>
 
   <dialog id="sheet" class="sheet"></dialog>

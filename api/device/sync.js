@@ -95,7 +95,7 @@ export default api({ methods: ['POST'], auth: 'device' }, async ({ db, body, dev
 
   // --- 2. baca versi konfigurasi + perintah yang menunggu
   const [cfgR, cmdR] = await Promise.all([
-    db.from('bell_config').select('version,admin_seen_at').eq('id', 1).single(),
+    db.from('bell_config').select('version,admin_seen_at').single(),
     db
       .from('manual_command')
       .select('command_id,type,audio_id,duration_sec,created_at,expires_at')

@@ -63,7 +63,7 @@ export default api({ methods: ['POST'], auth: 'admin' }, async ({ db, body }) =>
 
     case 'set_profile_map': {
       const map = cleanProfileMap(body.map);
-      must(await db.from('bell_config').update({ profile_map: map }).eq('id', 1));
+      must(await db.from('bell_config').update({ profile_map: map }));
       return { profile_map: map };
     }
 
@@ -71,12 +71,12 @@ export default api({ methods: ['POST'], auth: 'admin' }, async ({ db, body }) =>
       const date = checkDate(body.date);
       const today = wibParts().date;
       if (date < today) throw new HttpError(400, 'Tanggal sudah lewat');
-      const cfg = must(await db.from('bell_config').select('overrides').eq('id', 1).single());
+      const cfg = must(await db.from('bell_config').select('overrides').single());
       const next = pruneOverrides(cfg.overrides, today);
       if (body.profile) next[date] = checkProfile(body.profile);
       else delete next[date];
       if (Object.keys(next).length > MAX_OVERRIDES) throw new HttpError(400, `Maksimal ${MAX_OVERRIDES} tanggal khusus`);
-      must(await db.from('bell_config').update({ overrides: next }).eq('id', 1));
+      must(await db.from('bell_config').update({ overrides: next }));
       return { overrides: next };
     }
 
@@ -99,9 +99,9 @@ export default api({ methods: ['POST'], auth: 'admin' }, async ({ db, body }) =>
         if (typeof body.esp_output !== 'boolean') throw new HttpError(400, 'esp_output harus true atau false');
         next.esp_output = body.esp_output;
       }
-      const cfg = must(await db.from('bell_config').select('settings').eq('id', 1).single());
+      const cfg = must(await db.from('bell_config').select('settings').single());
       const settings = { ...cfg.settings, ...next };
-      must(await db.from('bell_config').update({ settings }).eq('id', 1));
+      must(await db.from('bell_config').update({ settings }));
       return { settings };
     }
 

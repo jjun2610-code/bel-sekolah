@@ -7,7 +7,7 @@ process.env.DEVICE_KEY = 'kunci-perangkat-uji';
 
 const { setDbForTests } = await import('../lib/db.js');
 const { createFakeDb } = await import('./fakedb.mjs');
-const { signToken, verifyToken } = await import('../lib/auth.js');
+const { signToken, hashPin, DEFAULT_SCHOOL_ID } = await import('../lib/auth.js');
 const { wibParts, resolveProfile, pruneOverrides } = await import('../lib/time.js');
 const { pickTrackNo, cleanEntry, cleanAudioInit } = await import('../lib/validate.js');
 
@@ -18,6 +18,8 @@ const command = (await import('../api/command.js')).default;
 const audio = (await import('../api/audio.js')).default;
 const devSync = (await import('../api/device/sync.js')).default;
 const devConfig = (await import('../api/device/config.js')).default;
+const platform = (await import('../api/platform.js')).default;
+const schoolApi = (await import('../api/school.js')).default;
 
 let db;
 beforeEach(() => { db = createFakeDb(); setDbForTests(db); });
@@ -27,14 +29,15 @@ async function call(handler, { method = 'POST', headers = {}, body, query } = {}
   await handler({ method, headers, body, query, url: '/' }, res);
   return res;
 }
-const adminH = () => ({ authorization: `Bearer ${signToken().token}` });
+const schoolRow = (sid = DEFAULT_SCHOOL_ID) => db.tables.schools.find((x) => x.id === sid);
+const adminH = (sid) => ({ authorization: `Bearer ${signToken('school', schoolRow(sid)).token}` });
 const devH = (id = 'bel-utama') => ({ 'x-device-key': process.env.DEVICE_KEY, 'x-device-id': id });
 const sha = 'a'.repeat(64);
 
 async function uploadAudio(name, size = 5000, ext = 'mp3', extra = {}) {
   const init = await call(audio, { headers: adminH(), body: { op: 'init', file_name: `${name}.${ext}`, size, sha256: sha, name, ...extra } });
   assert.equal(init.code, 200, JSON.stringify(init.body));
-  db.simulateUpload(`${init.body.id}.${ext}`, size);
+  db.simulateUpload(`${DEFAULT_SCHOOL_ID}/${init.body.id}.${ext}`, size);
   const conf = await call(audio, { headers: adminH(), body: { op: 'confirm', id: init.body.id } });
   assert.equal(conf.code, 200, JSON.stringify(conf.body));
   return conf.body.audio;
@@ -70,15 +73,24 @@ test('validasi jadwal & audio', () => {
 });
 
 // ---------------------------------------------------------------- autentikasi
-test('token: valid, dirusak, kedaluwarsa, ganti PIN membatalkan', () => {
-  const { token } = signToken(60);
-  assert.equal(verifyToken(token), true);
-  assert.equal(verifyToken(token.slice(0, -2) + 'xx'), false);
-  assert.equal(verifyToken(token, Date.now() + 120_000), false);
-  assert.equal(verifyToken('sampah'), false);
-  const old = process.env.ADMIN_PIN; process.env.ADMIN_PIN = '999999';
-  assert.equal(verifyToken(token), false);
-  process.env.ADMIN_PIN = old;
+test('token: sekolah & platform, dirusak, kedaluwarsa, ganti PIN membatalkan', async () => {
+  const req = (t) => ({ headers: { authorization: `Bearer ${t}` } });
+  const { requireSession } = await import('../lib/auth.js');
+  const school = schoolRow();
+  const { token } = signToken('school', school, 60);
+  assert.equal((await requireSession(req(token), db, 'school')).school.id, school.id);
+  await assert.rejects(() => requireSession(req(token.slice(0, -2) + 'xx'), db, 'school'), /Sesi berakhir/);
+  await assert.rejects(() => requireSession(req('sampah'), db, 'school'), /Sesi berakhir/);
+  await assert.rejects(() => requireSession(req(token), db, 'platform'), /Sesi berakhir/); // token sekolah bukan admin platform
+  const plat = signToken('platform').token;
+  assert.equal((await requireSession(req(plat), db, 'platform')).role, 'platform');
+  await assert.rejects(() => requireSession(req(plat), db, 'school'), /Sesi berakhir/);
+  const expired = signToken('school', school, 60, Date.now() - 120_000).token;
+  await assert.rejects(() => requireSession(req(expired), db, 'school'), /Sesi berakhir/);
+  school.pin_hash = hashPin('135790'); // PIN berganti -> token lama tak berlaku
+  await assert.rejects(() => requireSession(req(token), db, 'school'), /Sesi berakhir/);
+  school.active = false;
+  await assert.rejects(() => requireSession(req(signToken('school', school).token), db, 'school'), /dinonaktifkan/);
 });
 
 test('login: PIN salah dibatasi, PIN benar memberi token', async () => {
@@ -126,7 +138,7 @@ test('audio: konfirmasi ditolak bila file belum/salah ukuran diunggah', async ()
   const init = await call(audio, { headers: adminH(), body: { op: 'init', file_name: 'x.mp3', size: 5000, sha256: sha } });
   let r = await call(audio, { headers: adminH(), body: { op: 'confirm', id: init.body.id } });
   assert.equal(r.code, 400); assert.match(r.body.error, /belum sampai/);
-  db.simulateUpload(`${init.body.id}.mp3`, 4999);
+  db.simulateUpload(`${DEFAULT_SCHOOL_ID}/${init.body.id}.mp3`, 4999);
   r = await call(audio, { headers: adminH(), body: { op: 'confirm', id: init.body.id } });
   assert.equal(r.code, 400); assert.match(r.body.error, /tidak cocok/);
   assert.equal(db.tables.audio_library.length, 0); // baris dibersihkan
@@ -302,4 +314,154 @@ test('sinkronisasi parsial tidak menghapus data memori, Wi-Fi, dan jam', async (
   assert.deepEqual([d.rssi, d.ssid, d.time_synced, d.storage_kind, Number(d.storage_total), d.playing, d.playing_label], [-60, 'Sekolah', true, 'sd', 8_000_000_000, true, 'Bel']);
   await call(devSync, { headers: devH(), body: { player: { playing: false } } }); // perangkat melapor berhenti
   assert.equal(db.tables.device_status[0].playing, false);
+});
+
+// ---------------------------------------------------------------- multi-sekolah
+const platH = () => ({ authorization: `Bearer ${signToken('platform').token}` });
+async function newSchool(name, extra = {}) {
+  const r = await call(platform, { headers: platH(), body: { op: 'create', name, ...extra } });
+  assert.equal(r.code, 200, JSON.stringify(r.body));
+  return r.body; // { school, pin, device_key }
+}
+const schH = (school) => ({ authorization: `Bearer ${signToken('school', db.tables.schools.find((x) => x.id === school.id)).token}` });
+const devKeyH = (key, id = 'bel-utama') => ({ 'x-device-key': key, 'x-device-id': id });
+
+test('platform: buat sekolah, login kode+PIN, kode salah ditolak, kode admin = platform', async () => {
+  const a = await newSchool('SMP Negeri 1 Contoh', { city: 'Bandung' });
+  assert.equal(a.school.slug, 'smp-negeri-1-contoh'); assert.match(a.pin, /^\d{6}$/); assert.equal(a.device_key.length, 32);
+  assert.ok(!JSON.stringify(db.tables.schools).includes(a.pin)); // PIN hanya tersimpan sebagai hash
+  const ok = await call(login, { headers: { 'x-forwarded-for': '5.5.5.5' }, body: { school: 'smp-negeri-1-contoh', pin: a.pin } });
+  assert.equal(ok.code, 200); assert.equal(ok.body.role, 'school'); assert.equal(ok.body.school.name, 'SMP Negeri 1 Contoh');
+  const st = await call(state, { method: 'GET', headers: { authorization: `Bearer ${ok.body.token}` } });
+  assert.equal(st.body.school.slug, 'smp-negeri-1-contoh'); assert.equal(st.body.schedule.length, 0);
+  // PIN sekolah A tidak berlaku di sekolah utama (dan sebaliknya)
+  assert.equal((await call(login, { headers: { 'x-forwarded-for': '6.6.6.6' }, body: { school: 'sekolah-utama', pin: a.pin } })).code, 401);
+  assert.equal((await call(login, { headers: { 'x-forwarded-for': '7.7.7.7' }, body: { school: 'smp-negeri-1-contoh', pin: '246810' } })).code, 401);
+  assert.equal((await call(login, { headers: { 'x-forwarded-for': '8.8.8.8' }, body: { school: 'tidak-ada', pin: '246810' } })).code, 401);
+  const p = await call(login, { headers: { 'x-forwarded-for': '9.1.1.1' }, body: { school: 'admin', pin: '246810' } });
+  assert.equal(p.code, 200); assert.equal(p.body.role, 'platform');
+  // kode ganda / dicadangkan / PIN buruk
+  assert.equal((await call(platform, { headers: platH(), body: { op: 'create', name: 'SMP Negeri 1 Contoh' } })).code, 409);
+  assert.equal((await call(platform, { headers: platH(), body: { op: 'create', name: 'X Sekolah', slug: 'admin' } })).code, 400);
+  assert.equal((await call(platform, { headers: platH(), body: { op: 'create', name: 'Sekolah Baru', pin: '12' } })).code, 400);
+});
+
+test('isolasi: sekolah B tidak bisa melihat atau mengubah data sekolah A', async () => {
+  const A = (await newSchool('Sekolah A')).school;
+  const B = (await newSchool('Sekolah B')).school;
+  // A: audio, jadwal, perintah, pengaturan
+  const prevDefault = db.tables.audio_library.length;
+  const initA = await call(audio, { headers: schH(A), body: { op: 'init', file_name: 'a.mp3', size: 5000, sha256: sha, name: 'Nada A' } });
+  assert.equal(initA.code, 200);
+  assert.ok(initA.body.upload_url.includes(`/${A.id}/`)); // file di folder sekolah A
+  db.simulateUpload(`${A.id}/${initA.body.id}.mp3`, 5000);
+  const audA = (await call(audio, { headers: schH(A), body: { op: 'confirm', id: initA.body.id } })).body.audio;
+  const entA = (await call(schedule, { headers: schH(A), body: { op: 'upsert', entry: { profile: 'reguler', time: '07:00', days: [1], audio_id: audA.id } } })).body.entry;
+  await call(schedule, { headers: schH(A), body: { op: 'set_settings', volume: 33 } });
+  await call(command, { headers: schH(A), body: { type: 'ring', duration_sec: 5 } });
+
+  // B tidak melihat apa pun milik A
+  const stB = (await call(state, { method: 'GET', headers: schH(B) })).body;
+  assert.equal(stB.schedule.length, 0); assert.equal(stB.audio.length, 0); assert.equal(stB.commands.length, 0);
+  assert.notEqual(stB.config.settings.volume, 33);
+  assert.equal(stB.school.name, 'Sekolah B');
+
+  // B mencoba mengakses id milik A
+  assert.equal((await call(audio, { headers: schH(B), body: { op: 'preview', id: audA.id } })).code, 404);
+  assert.equal((await call(audio, { headers: schH(B), body: { op: 'rename', id: audA.id, name: 'dibajak' } })).code, 404);
+  assert.equal((await call(audio, { headers: schH(B), body: { op: 'delete', id: audA.id } })).code, 404);
+  assert.equal((await call(audio, { headers: schH(B), body: { op: 'confirm', id: audA.id } })).code, 404);
+  assert.equal((await call(schedule, { headers: schH(B), body: { op: 'upsert', entry: { profile: 'reguler', time: '08:00', days: [1], audio_id: audA.id } } })).code, 400); // audio sekolah lain
+  assert.equal((await call(schedule, { headers: schH(B), body: { op: 'upsert', entry: { id: entA.id, profile: 'reguler', time: '09:00', days: [1] } } })).code, 404);
+  await call(schedule, { headers: schH(B), body: { op: 'delete', id: entA.id } });
+  assert.equal((await call(command, { headers: schH(B), body: { type: 'ring', audio_id: audA.id } })).code, 400);
+
+  // data A utuh
+  const stA = (await call(state, { method: 'GET', headers: schH(A) })).body;
+  assert.equal(stA.schedule.length, 1); assert.equal(stA.schedule[0].time, '07:00');
+  assert.equal(stA.audio.length, 1); assert.equal(stA.audio[0].name, 'Nada A'); assert.equal(stA.config.settings.volume, 33);
+  assert.equal(db.tables.audio_library.length, prevDefault + 1);
+
+  // pengaturan B tidak memengaruhi A; versi konfigurasi terpisah
+  const vA = db.tables.bell_config.find((c) => c.school_id === A.id).version;
+  await call(schedule, { headers: schH(B), body: { op: 'upsert', entry: { profile: 'ujian', time: '10:00', days: [2] } } });
+  await call(schedule, { headers: schH(B), body: { op: 'set_settings', volume: 11 } });
+  assert.equal(db.tables.bell_config.find((c) => c.school_id === A.id).version, vA);
+  assert.equal((await call(state, { method: 'GET', headers: schH(A) })).body.config.settings.volume, 33);
+
+  // token sekolah tidak bisa membuka API platform, dan sebaliknya
+  assert.equal((await call(platform, { headers: schH(A), body: { op: 'list' } })).code, 401);
+  assert.equal((await call(state, { method: 'GET', headers: platH() })).code, 401);
+  assert.equal((await call(schoolApi, { headers: platH(), body: { op: 'get' } })).code, 401);
+});
+
+test('perangkat ESP32: kunci menentukan sekolah, data tidak bercampur', async () => {
+  const A = await newSchool('Sekolah A'); const B = await newSchool('Sekolah B');
+  await call(devSync, { headers: devKeyH(A.device_key, 'modul-a'), body: { ip: '10.0.0.1', config_version: 0 } });
+  await call(devSync, { headers: devKeyH(B.device_key, 'modul-b'), body: { ip: '10.0.0.2', config_version: 0 } });
+  assert.equal(db.tables.device_status.length, 2);
+  assert.equal(db.tables.device_status.find((d) => d.device_id === 'modul-a').school_id, A.school.id);
+  assert.equal((await call(state, { method: 'GET', headers: schH(A.school) })).body.device.device_id, 'modul-a');
+  assert.equal((await call(state, { method: 'GET', headers: schH(B.school) })).body.device.device_id, 'modul-b');
+  // perintah A hanya diterima modul A
+  await call(command, { headers: schH(A.school), body: { type: 'ring', duration_sec: 5 } });
+  assert.equal((await call(devSync, { headers: devKeyH(B.device_key, 'modul-a'), body: {} })).body.commands.length, 0);
+  assert.equal((await call(devSync, { headers: devKeyH(A.device_key, 'modul-a'), body: {} })).body.commands.length, 1);
+  // kunci lama (env) tetap milik sekolah utama, kunci salah ditolak, sekolah nonaktif ditolak
+  await call(devSync, { headers: devH(), body: { ip: '10.0.0.9' } });
+  assert.equal(db.tables.device_status.find((d) => d.ip === '10.0.0.9').school_id, DEFAULT_SCHOOL_ID);
+  assert.equal((await call(devSync, { headers: devKeyH('salah'), body: {} })).code, 401);
+  await call(platform, { headers: platH(), body: { op: 'set_active', id: B.school.id, active: false } });
+  assert.equal((await call(devSync, { headers: devKeyH(B.device_key), body: {} })).code, 403);
+  assert.equal((await call(state, { method: 'GET', headers: schH(B.school) })).code, 403);
+  // putar kunci sekolah utama: kunci env lama tak berlaku lagi
+  const rot = await call(schoolApi, { headers: adminH(), body: { op: 'rotate_device_key' } });
+  assert.equal((await call(devSync, { headers: devH(), body: {} })).code, 401);
+  assert.equal((await call(devSync, { headers: devKeyH(rot.body.device_key), body: {} })).code, 200);
+});
+
+test('sekolah: ganti nama, ganti PIN (token lama batal), hapus sekolah menghapus datanya', async () => {
+  const A = await newSchool('Sekolah A');
+  const h = schH(A.school);
+  assert.equal((await call(schoolApi, { headers: h, body: { op: 'update', name: 'SMA Baru', city: 'Solo' } })).body.school.name, 'SMA Baru');
+  assert.equal((await call(schoolApi, { headers: h, body: { op: 'change_pin', old_pin: 'salah1', new_pin: '654321' } })).code, 401);
+  assert.equal((await call(schoolApi, { headers: h, body: { op: 'change_pin', old_pin: A.pin, new_pin: '12' } })).code, 400);
+  const ch = await call(schoolApi, { headers: h, body: { op: 'change_pin', old_pin: A.pin, new_pin: '654321' } });
+  assert.equal(ch.code, 200); assert.ok(ch.body.token);
+  assert.equal((await call(state, { method: 'GET', headers: h })).code, 401); // token lama batal
+  assert.equal((await call(state, { method: 'GET', headers: { authorization: `Bearer ${ch.body.token}` } })).code, 200);
+  assert.equal((await call(login, { headers: { 'x-forwarded-for': '3.3.3.3' }, body: { school: A.school.slug, pin: '654321' } })).code, 200);
+  // hapus: butuh konfirmasi kode; sekolah utama dilindungi
+  await call(schedule, { headers: { authorization: `Bearer ${ch.body.token}` }, body: { op: 'upsert', entry: { profile: 'reguler', time: '07:00', days: [1] } } });
+  assert.equal((await call(platform, { headers: platH(), body: { op: 'delete', id: A.school.id, confirm: 'salah' } })).code, 400);
+  assert.equal((await call(platform, { headers: platH(), body: { op: 'delete', id: DEFAULT_SCHOOL_ID, confirm: 'sekolah-utama' } })).code, 400);
+  assert.equal((await call(platform, { headers: platH(), body: { op: 'delete', id: A.school.id, confirm: A.school.slug } })).code, 200);
+  assert.equal(db.tables.bell_schedule.filter((x) => x.school_id === A.school.id).length, 0);
+  assert.equal(db.tables.bell_config.filter((x) => x.school_id === A.school.id).length, 0);
+  const lst = await call(platform, { headers: platH(), body: { op: 'list' } });
+  assert.equal(lst.body.schools.length, 1);
+});
+
+test('CI keystore: hanya token OIDC GitHub yang sah dari repo+main+workflow ini', async () => {
+  const { generateKeyPairSync, createSign } = await import('node:crypto');
+  const { verifyGithubOidc } = await import('../api/ci/keystore.js');
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'k1' };
+  const b = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const mk = (over = {}, key = privateKey) => {
+    const now = Math.floor(Date.now() / 1000);
+    const claims = { iss: 'https://token.actions.githubusercontent.com', aud: 'bel-sekolah-keystore', repository: 'jjun2610-code/bel-sekolah', ref: 'refs/heads/main', event_name: 'push', job_workflow_ref: 'jjun2610-code/bel-sekolah/.github/workflows/android.yml@refs/heads/main', exp: now + 300, nbf: now - 10, ...over };
+    const head = b({ alg: 'RS256', kid: 'k1' }); const body = b(claims);
+    return `${head}.${body}.${createSign('RSA-SHA256').update(`${head}.${body}`).sign(key).toString('base64url')}`;
+  };
+  assert.equal((await verifyGithubOidc(mk(), Date.now(), [jwk])).repository, 'jjun2610-code/bel-sekolah');
+  const bad = async (t, re) => assert.rejects(() => verifyGithubOidc(t, Date.now(), [jwk]), re);
+  await bad(mk({ repository: 'penyerang/bel-sekolah' }), /cabang main/);
+  await bad(mk({ ref: 'refs/heads/dev' }), /cabang main/);
+  await bad(mk({ event_name: 'pull_request' }), /pemicu/);
+  await bad(mk({ aud: 'lain' }), /bukan untuk/);
+  await bad(mk({ job_workflow_ref: 'jjun2610-code/bel-sekolah/.github/workflows/jahat.yml@refs/heads/main' }), /Workflow/);
+  await bad(mk({ exp: Math.floor(Date.now() / 1000) - 5 }), /kedaluwarsa/);
+  await bad(mk({}, generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey), /Tanda tangan/);
+  await bad('bukan.token', /tidak valid/);
 });

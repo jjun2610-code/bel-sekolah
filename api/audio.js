@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { api } from '../lib/http.js';
 import { HttpError, must } from '../lib/errors.js';
 import { storage } from '../lib/db.js';
+import { schoolFolder } from '../lib/db.js';
 import { MAX_TRACKS, cleanAudioInit, cleanText, isUuid, pickTrackNo } from '../lib/validate.js';
 import { audioToClient, latestDevice } from '../lib/config.js';
 
@@ -84,7 +85,7 @@ export default api({ methods: ['POST'], auth: 'admin' }, async ({ db, body }) =>
       }
 
       const id = randomUUID();
-      const path = `${id}.${meta.ext}`;
+      const path = `${schoolFolder(db.schoolId)}/${id}.${meta.ext}`;
       must(
         await db.from('audio_library').insert({
           id, name: meta.name, file_name: meta.file_name, ext: meta.ext, storage_path: path,
@@ -100,8 +101,11 @@ export default api({ methods: ['POST'], auth: 'admin' }, async ({ db, body }) =>
       const row = await getAudio(db, body.id);
       if (row.ready) return { audio: audioToClient(row) }; // sudah dikonfirmasi (idempoten)
 
-      const found = must(await storage(db).list('', { search: row.storage_path, limit: 5 }));
-      const obj = found.find((o) => o.name === row.storage_path);
+      const cut = row.storage_path.lastIndexOf('/');
+      const dir = cut < 0 ? '' : row.storage_path.slice(0, cut);
+      const base = row.storage_path.slice(cut + 1);
+      const found = must(await storage(db).list(dir, { search: base, limit: 5 }));
+      const obj = found.find((o) => o.name === base);
       if (!obj) throw new HttpError(400, 'File belum sampai ke penyimpanan. Coba unggah lagi.');
       if (Number(obj.metadata?.size) !== Number(row.size_bytes)) {
         await discard(db, row);
