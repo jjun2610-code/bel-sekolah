@@ -440,7 +440,7 @@ function vSuara() {
   const pct = total ? Math.min(100, Math.round((libBytes / total) * 100)) : 0;
   const rows = S.data.audio.map((a) => `<li class="row">
       <div class="row__main">
-        <div class="row__title">${esc(a.name)} ${a.shared ? '<span class="badge">Contoh</span>' : ''}</div>
+        <div class="row__title">${esc(a.name)} ${a.shared ? '<span class="badge">Contoh</span>' : ''} ${NAT && typeof NAT.audioHas === 'function' && !NAT.audioHas(a.id) ? '<span class="badge badge--warn">Belum ada di HP ini</span>' : ''}</div>
         <div class="row__sub">Track ${a.track_no} · ${a.ext.toUpperCase()} · ${fmtBytes(a.size_bytes)}${a.duration_sec ? ' · ' + fmtDur(a.duration_sec) : ''}</div>
         <div style="margin-top:6px">${syncBadge(a)}</div>
         ${a.sync.status === 'downloading' ? `<div class="meter upbar" role="progressbar" aria-valuenow="${a.sync.progress}" aria-valuemin="0" aria-valuemax="100"><i style="width:${a.sync.progress}%"></i></div>` : ''}
@@ -455,7 +455,6 @@ function vSuara() {
   const up = S.upload;
   if (S.shared === null && !S.sharedLoading) loadShared();
   const qb = lim.audio_quota_bytes || 0; const ub = lim.audio_used_bytes || 0;
-  const qpct = qb ? Math.min(100, Math.round((ub / qb) * 100)) : 0;
   const sharedRows = (S.shared || []).map((x) => {
     const added = S.data.audio.some((a) => a.shared_id === x.id);
     return `<li class="row"><div class="row__main"><div class="row__title">${esc(x.name)}</div><div class="row__sub">${x.ext.toUpperCase()} · ${fmtBytes(x.size_bytes)}${x.duration_sec ? ' · ' + fmtDur(x.duration_sec) : ''}</div></div>
@@ -464,8 +463,9 @@ function vSuara() {
   }).join('');
   return `<div class="view wide">
     <section>
-      <div class="head"><div><h2 class="h2">Unggah suara atau musik</h2><p class="sub">File .mp3 atau .wav, maksimal ${lim.max_audio_bytes / 1024 / 1024} MB. Setelah terunggah, ESP32 mengunduhnya otomatis ke memorinya.</p></div></div>
-      <form id="upForm" class="drop">
+      <div class="head"><div><h2 class="h2">Unggah suara atau musik</h2><p class="sub">File .mp3 atau .wav, maksimal ${lim.max_audio_bytes / 1024 / 1024} MB. Suara disimpan di HP ini, bukan di server. ESP32 mengambilnya lewat Wi-Fi sekolah, jadi HP dan ESP32 harus di Wi-Fi yang sama dan aplikasi dibuka sampai status berubah menjadi tersimpan.</p></div></div>
+      ${canSaveOnPhone() ? '' : `<div class="empty"><b>${NAT ? 'Perbarui Aplikasi HP.' : 'Unggah lewat Aplikasi HP.'}</b>${NAT ? 'Buka Setelan lalu tekan Update Sekarang agar suara bisa disimpan di HP.' : 'Suara sekolah disimpan di HP sekolah, jadi hanya bisa diunggah dari Aplikasi HP. Di sini Anda tetap bisa mengatur jadwal dan memakai suara contoh.'}</div>`}
+      <form id="upForm" ${canSaveOnPhone() ? '' : 'hidden'} class="drop">
         <label class="field"><span class="field__label">File</span><input id="upFile" type="file" accept=".mp3,.wav,audio/mpeg,audio/wav,audio/x-wav" required ${up ? 'disabled' : ''}></label>
         <label class="field"><span class="field__label">Nama nada</span><input id="upName" type="text" maxlength="60" placeholder="contoh: Bel masuk" ${up ? 'disabled' : ''}></label>
         <button class="btn btn-primary" type="submit" ${up ? 'disabled' : ''}>${ic('up')} Unggah</button>
@@ -481,7 +481,7 @@ function vSuara() {
 
     <section>
       <div class="head"><div><h2 class="h2">Pustaka suara</h2><p class="sub">${S.data.audio.length} dari ${lim.max_tracks} nada</p></div></div>
-      ${qb ? `<div style="margin-bottom:12px"><div class="row__sub" style="margin-bottom:6px">Suara yang Anda unggah sendiri: ${fmtBytes(ub)} dari kuota ${fmtBytes(qb)}. Suara contoh tidak dihitung.</div><div class="meter ${qpct > 90 ? 'meter--bad' : qpct > 70 ? 'meter--warn' : ''}" role="progressbar" aria-valuenow="${qpct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${qpct}%"></i></div></div>` : ''}
+      <p class="row__sub" style="margin-bottom:10px">Suara yang Anda unggah (${fmtBytes(ub)}) tersimpan di HP sekolah, tidak memakai penyimpanan server.</p>
       ${total ? `<div style="margin-bottom:6px" class="row__sub">Memori ESP32 (${d.storage_kind === 'sd' ? 'kartu microSD' : 'memori internal'}): ${fmtBytes(libBytes)} dipakai pustaka dari ${fmtBytes(total)}</div><div class="meter ${pct > 90 ? 'meter--bad' : pct > 70 ? 'meter--warn' : ''}" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%"></i></div>` : '<p class="row__sub">Kapasitas memori akan tampil setelah ESP32 terhubung.</p>'}
       ${S.data.audio.length ? `<ul class="list" style="margin-top:12px">${rows}</ul>` : '<div class="empty"><b>Belum ada nada.</b>Unggah file di atas. Selama kosong, bel memakai nada beep bawaan.</div>'}
     </section>
@@ -647,13 +647,12 @@ function vPlatform() {
         <div class="row__sub">Kode: <b class="num">${esc(x.slug)}</b>${x.city ? ' · ' + esc(x.city) : ''}</div>
         <div class="schoolrow__meta">
           <span class="badge ${x.device_online ? 'badge--ok' : ''}">ESP32 ${x.device_online ? 'online' : x.device_last_seen ? 'offline ' + esc(ago(x.device_last_seen)) : 'belum terhubung'}</span>
-          <span class="badge">${x.schedules} jadwal</span><span class="badge">${x.audios} nada</span><span class="badge ${x.session_active ? 'badge--ok' : ''}">${x.session_active ? 'Sedang masuk di 1 perangkat' : 'Belum ada yang masuk'}</span><span class="badge">Suara sendiri ${fmtBytes(x.audio_used_bytes || 0)} / ${x.audio_quota_mb} MB</span>
+          <span class="badge">${x.schedules} jadwal</span><span class="badge">${x.audios} nada</span><span class="badge ${x.session_active ? 'badge--ok' : ''}">${x.session_active ? 'Sedang masuk di 1 perangkat' : 'Belum ada yang masuk'}</span>
           ${x.custom_pin || !x.is_default ? '' : '<span class="badge badge--warn">Memakai PIN awal</span>'}
         </div>
       </div>
       <div class="row__actions">
         ${x.session_active ? `<button class="icon-btn" type="button" data-action="pschrelease" data-id="${x.id}" aria-label="Lepas sesi login ${esc(x.name)}" title="Lepas sesi login">${ic('logout')}</button>` : ''}
-        <button class="icon-btn" type="button" data-action="pschquota" data-id="${x.id}" aria-label="Atur kuota ${esc(x.name)}" title="Atur kuota suara">${ic('chip')}</button>
         <button class="icon-btn" type="button" data-action="pschreset" data-id="${x.id}" aria-label="Reset PIN ${esc(x.name)}" title="Reset PIN">${ic('key')}</button>
         ${x.is_default ? '' : `<button class="btn btn-sm" type="button" data-action="pschactive" data-id="${x.id}" data-on="${x.active ? '0' : '1'}">${x.active ? 'Nonaktifkan' : 'Aktifkan'}</button>
         <button class="icon-btn icon-btn--danger" type="button" data-action="pschdel" data-id="${x.id}" aria-label="Hapus ${esc(x.name)}" title="Hapus">${ic('trash')}</button>`}
@@ -807,24 +806,54 @@ async function loadShared() {
   catch { S.shared = []; }
   finally { S.sharedLoading = false; if (S.tab === 'suara' && S.role !== 'platform' && !sheet.open) render(); }
 }
+/** Simpan file ke pustaka suara di HP (aplikasi Android), potongan demi potongan lewat jembatan native. */
+async function saveToPhone(id, file, hash, onPct) {
+  if (!NAT.audioBegin(id)) throw new Error('Tidak bisa menyimpan di HP. Cek ruang penyimpanan HP.');
+  const CH = 196608;
+  for (let o = 0; o < file.size; o += CH) {
+    const buf = new Uint8Array(await file.slice(o, o + CH).arrayBuffer());
+    let bin = '';
+    for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+    if (!NAT.audioChunk(btoa(bin))) { NAT.audioAbort(); throw new Error('Gagal menulis file ke HP. Cek ruang penyimpanan HP.'); }
+    onPct(Math.round((Math.min(o + CH, file.size) / file.size) * 100));
+    await new Promise((r) => setTimeout(r));
+  }
+  const r = NAT.audioEnd(id, hash, file.size);
+  if (r !== 'ok') throw new Error(r);
+}
+const canSaveOnPhone = () => Boolean(NAT && typeof NAT.audioBegin === 'function');
+
 async function uploadAudio(file, name, replaceId, shared = false) {
   const max = S.data.limits?.max_audio_bytes || 12 * 1024 * 1024;
   const ep = shared ? '/api/platform' : '/api/audio'; const opInit = shared ? 'audio_init' : 'init'; const opConf = shared ? 'audio_confirm' : 'confirm';
+  if (!shared && !canSaveOnPhone()) return toast(NAT ? 'Perbarui Aplikasi HP dulu (Setelan, lalu Update Sekarang).' : 'Suara sekolah disimpan di HP. Unggah lewat Aplikasi HP.', 'warn');
   if (!/\.(mp3|wav)$/i.test(file.name)) return toast('Hanya file .mp3 atau .wav', 'bad');
   if (file.size > max) return toast(`File terlalu besar (maks ${max / 1024 / 1024} MB)`, 'bad');
   if (!file.size) return toast('File kosong', 'bad');
   const set = (stage, pct = null) => { S.upload = { stage, pct }; if (S.tab === 'suara' || S.role === 'platform') render(); };
+  const bar = (p) => { S.upload = { stage: S.upload?.stage || '', pct: p }; const el = view.querySelector('.upbar i'); if (el) el.style.width = p + '%'; };
   try {
     set('Memeriksa file…');
     const [hash, duration] = await Promise.all([file.arrayBuffer().then(sha256Hex), probeDuration(file)]);
-    set('Menyiapkan unggahan…');
+    set('Menyiapkan…');
     const init = await api(ep, { body: { op: opInit, file_name: file.name, size: file.size, sha256: hash, name: name || undefined, duration_sec: duration ?? undefined, replace_id: replaceId || undefined } });
-    set('Mengunggah', 0);
-    await putToSignedUrl(init.upload_url, file, (p) => { S.upload = { stage: 'Mengunggah', pct: p }; const bar = view.querySelector('.upbar i'); if (bar) bar.style.width = p + '%'; });
+    if (shared) {
+      set('Mengunggah', 0);
+      await putToSignedUrl(init.upload_url, file, (p) => { S.upload = { stage: 'Mengunggah', pct: p }; const el = view.querySelector('.upbar i'); if (el) el.style.width = p + '%'; });
+    } else {
+      set('Menyimpan di HP', 0);
+      try { await saveToPhone(init.id, file, hash, bar); }
+      catch (e) { try { await api('/api/audio', { body: { op: 'delete', id: init.id } }); } catch {} throw e; }
+    }
     set('Menyimpan…');
     await api(ep, { body: { op: opConf, id: init.id } });
     if (shared) toast('Suara contoh tersedia untuk semua sekolah.');
-    else { toast('Terunggah. ESP32 akan mengunduhnya otomatis.'); S.fastUntil = Date.now() + 120000; schedulePoll(); }
+    else {
+      if (replaceId) { try { NAT.audioDelete(replaceId); } catch {} }
+      try { NAT.phoneRegister(); } catch {}
+      toast('Tersimpan di HP. ESP32 mengambilnya lewat Wi-Fi sekolah.');
+      S.fastUntil = Date.now() + 180000; schedulePoll();
+    }
   } catch (err) { toast(err.message, 'bad'); }
   finally { S.upload = null; await refresh(true); }
 }
@@ -1010,7 +1039,7 @@ document.addEventListener('click', async (e) => {
       return;
     }
     case 'sharedadd': {
-      try { el.disabled = true; await api('/api/audio', { body: { op: 'shared_add', id } }); toast('Ditambahkan ke pustaka. ESP32 akan mengunduhnya.'); S.fastUntil = Date.now() + 120000; schedulePoll(); } catch (err) { toast(err.message, 'bad'); }
+      try { el.disabled = true; await api('/api/audio', { body: { op: 'shared_add', id } }); try { NAT?.sync?.(); } catch {} toast('Ditambahkan ke pustaka. HP mengunduhnya, lalu ESP32 mengambil dari HP.'); S.fastUntil = Date.now() + 120000; schedulePoll(); } catch (err) { toast(err.message, 'bad'); }
       return refresh(true);
     }
     case 'pshrename': {
@@ -1023,11 +1052,6 @@ document.addEventListener('click', async (e) => {
       if (!(await confirmSheet(`Hapus "${x.name}"?`, x.used_by ? `${x.used_by} sekolah memakai suara ini. Salinannya di sekolah ikut terhapus dan jadwal yang memakainya beralih ke nada bawaan.` : 'Suara contoh dihapus dari semua sekolah.', 'Hapus'))) return;
       try { await api('/api/platform', { body: { op: 'audio_delete', id } }); if (S.previewing === id) { previewEl.pause(); S.previewing = null; } toast('Suara contoh dihapus'); } catch (err) { toast(err.message, 'bad'); }
       return refresh(true);
-    }
-    case 'pschquota': {
-      const x = S.data.schools.find((q) => q.id === id);
-      openSheet(`<h2>Kuota suara ${esc(x.name)}</h2><p>Batas total file suara yang diunggah sekolah ini sendiri. Suara contoh tidak dihitung. Terpakai: ${fmtBytes(x.audio_used_bytes || 0)}.</p><form id="quotaForm" class="fields" data-id="${id}"><label class="field"><span class="field__label">Kuota (MB)</span><input id="quotaMb" type="number" min="1" max="2000" step="1" value="${x.audio_quota_mb}" required></label><p id="quotaErr" class="error" role="alert" hidden></p><div class="sheet__actions"><button class="btn" type="button" data-close>Batal</button><button class="btn btn-primary" type="submit">Simpan</button></div></form>`);
-      return;
     }
     case 'pschreset': {
       const x = S.data.schools.find((q) => q.id === id);
@@ -1080,12 +1104,20 @@ document.addEventListener('click', async (e) => {
     case 'delaudio': {
       const au = S.data.audio.find((x) => x.id === id);
       const used = S.data.schedule.filter((s) => s.audio_id === id).length;
-      if (!(await confirmSheet(`Hapus "${au.name}"?`, au.shared ? 'Hanya salinan di sekolah Anda yang dihapus. Suara contoh tetap tersedia dan bisa ditambahkan lagi.' : used ? `${used} jadwal yang memakai nada ini akan beralih ke nada bawaan. File juga dihapus dari memori ESP32.` : 'File juga akan dihapus dari memori ESP32.', 'Hapus'))) return;
-      try { await api('/api/audio', { body: { op: 'delete', id } }); if (S.previewing === id) { previewEl.pause(); S.previewing = null; } toast('Nada dihapus'); await refresh(true); } catch (err) { toast(err.message, 'bad'); }
+      if (!(await confirmSheet(`Hapus "${au.name}"?`, au.shared ? 'Hanya salinan di sekolah Anda yang dihapus. Suara contoh tetap tersedia dan bisa ditambahkan lagi.' : used ? `${used} jadwal yang memakai nada ini akan beralih ke nada bawaan. File juga dihapus dari HP dan memori ESP32.` : 'File juga akan dihapus dari HP dan memori ESP32.', 'Hapus'))) return;
+      try { await api('/api/audio', { body: { op: 'delete', id } }); try { NAT?.audioDelete?.(id); } catch {} if (S.previewing === id) { previewEl.pause(); try { NAT?.audioPreviewStop?.(); } catch {} S.previewing = null; } toast('Nada dihapus'); await refresh(true); } catch (err) { toast(err.message, 'bad'); }
       return;
     }
     case 'preview': {
-      if (S.previewing === id) { previewEl.pause(); S.previewing = null; return render(); }
+      if (S.previewing === id) { previewEl.pause(); try { NAT?.audioPreviewStop?.(); } catch {} S.previewing = null; return render(); }
+      if (NAT && typeof NAT.audioHas === 'function' && NAT.audioHas(id)) {  // file ada di HP ini: putar dari HP
+        previewEl.pause();
+        const err = NAT.audioPreview(id);
+        if (err) return toast(err, 'bad');
+        S.previewing = id; render();
+        const t = setInterval(() => { let on = false; try { on = NAT.audioPlaying(); } catch {} if (!on || S.previewing !== id) { clearInterval(t); if (S.previewing === id) { S.previewing = null; render(); } } }, 1000);
+        return;
+      }
       try { const r = await api('/api/audio', { body: { op: 'preview', id } }); previewEl.src = r.url; await previewEl.play(); S.previewing = id; render(); }
       catch (err) { toast(err.message || 'Tidak bisa memutar pratinjau', 'bad'); }
       return;
@@ -1134,10 +1166,6 @@ document.addEventListener('submit', async (e) => {
     e.preventDefault();
     try { await api('/api/platform', { body: { op: 'audio_rename', id: e.target.dataset.id, name: $('#pshRnName').value } }); closeSheet(); toast('Nama disimpan'); }
     catch (err) { const el = $('#pshRnErr'); el.hidden = false; el.textContent = err.message; }
-  } else if (e.target.id === 'quotaForm') {
-    e.preventDefault();
-    try { await api('/api/platform', { body: { op: 'set_quota', id: e.target.dataset.id, mb: Number($('#quotaMb').value) } }); closeSheet(); toast('Kuota disimpan'); }
-    catch (err) { const el = $('#quotaErr'); el.hidden = false; el.textContent = err.message; }
   } else if (e.target.id === 'schoolForm') {
     e.preventDefault();
     try { const r = await api('/api/school', { body: { op: 'update', name: $('#scName').value, city: $('#scCity').value } }); S.school = { ...S.school, ...r.school }; renderHeader(); closeSheet(); toast('Identitas disimpan'); render(); }

@@ -21,6 +21,7 @@ class StandbyService : Service() {
     override fun onBind(i: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (Store.loggedIn(this)) FileServer.ensure(this)
         val next = try { if (Store.armed(this)) Scheduler.scheduleNext(this) else null } catch (e: Exception) { null }
         val fmt = SimpleDateFormat("EEE HH:mm", Locale("id", "ID")).apply { timeZone = TimeZone.getTimeZone("Asia/Jakarta") }
         val text = if (next != null) "Bel berikutnya: ${fmt.format(Date(next.atMillis))} WIB" else "Belum ada bel terjadwal"

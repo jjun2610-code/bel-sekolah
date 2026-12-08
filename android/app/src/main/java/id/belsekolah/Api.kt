@@ -52,6 +52,31 @@ object Api {
         }
     }
 
+    /** Panggilan terautentikasi; bila token habis masuk lagi memakai PIN tersimpan. */
+    private fun authed(c: Context, path: String, body: JSONObject): JSONObject {
+        return try {
+            call(c, "POST", path, body, true)
+        } catch (e: ApiError) {
+            if (e.code != 401) throw e
+            val pin = Store.pin(c) ?: throw e
+            login(c, pin)
+            call(c, "POST", path, body, true)
+        }
+    }
+
+    /** Beri tahu server alamat HP di Wi-Fi sekolah, supaya ESP32 bisa mengambil file suara dari HP ini. */
+    fun phoneRegister(c: Context) {
+        val ip = FileServer.lanIp() ?: return
+        FileServer.ensure(c)
+        val port = FileServer.port
+        if (port == 0) return
+        val key = Store.serveKey(c)
+        val sig = "$ip:$port:$key"
+        if (Store.lastReg(c) == sig) return
+        authed(c, "/api/audio", JSONObject().put("op", "phone_register").put("host", ip).put("port", port).put("key", key))
+        Store.setLastReg(c, sig)
+    }
+
     private fun previewUrl(c: Context, audioId: String): String {
         fun go() = call(c, "POST", "/api/audio", JSONObject().put("op", "preview").put("id", audioId), true).getString("url")
         return try {

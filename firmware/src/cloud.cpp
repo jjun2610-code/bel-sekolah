@@ -176,7 +176,7 @@ static bool doSync(bool& needConfig) {
 enum DlResult { DL_OK, DL_FAIL, DL_DEFER };
 
 static DlResult downloadAudio(const AudioItem& it) {
-  if (it.url.length() == 0) { setAudioStatus(it.id, "failed", 0, "URL unduhan kosong"); return DL_FAIL; }
+  if (it.url.length() == 0) { setAudioStatus(it.id, "failed", 0, "Menunggu HP sekolah"); return DL_FAIL; }
   const String tmp = gSt->tmpPath(it.id);
   FS& fs = gSt->audioFs();
   Sha256 sha;

@@ -59,7 +59,7 @@ export default api({ methods: ['GET'], auth: 'admin' }, async ({ db, query, scho
       audio_quota_bytes: Number(school.audio_quota_mb ?? 50) * 1048576,
       audio_used_bytes: must(audioR).filter((a) => !a.shared_id).reduce((t, a) => t + Number(a.size_bytes), 0),
     },
-    config: { version: Number(cfg.version), profile_map: cfg.profile_map, overrides: cfg.overrides, settings: { ...cfg.settings, mode: cfg.settings?.mode === 'manual' ? 'manual' : 'auto', esp_output: cfg.settings?.esp_output !== false } },
+    config: { version: Number(cfg.version), profile_map: cfg.profile_map, overrides: cfg.overrides, settings: { ...cfg.settings, phone: undefined, mode: cfg.settings?.mode === 'manual' ? 'manual' : 'auto', esp_output: cfg.settings?.esp_output !== false } },
     schedule: must(schedR).map(entryToClient),
     audio: must(audioR).map((a) => audioToClient(a, syncByAudio.get(a.id))),
     device,

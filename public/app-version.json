@@ -1,5 +1,5 @@
 {
-  "versionCode": 3,
-  "versionName": "2.1.0",
-  "notes": "Satu akun sekolah hanya bisa masuk di satu perangkat. Perbarui lewat tombol Update Sekarang."
+  "versionCode": 4,
+  "versionName": "2.2.0",
+  "notes": "Suara sekolah disimpan di HP dan dikirim langsung ke ESP32 lewat Wi-Fi. Perbarui lewat tombol Update Sekarang."
 }

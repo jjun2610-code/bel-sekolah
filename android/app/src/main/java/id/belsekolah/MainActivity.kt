@@ -31,6 +31,23 @@ class MainActivity : Activity() {
     inner class Bridge {
         @JavascriptInterface fun deviceId(): String = Store.device(this@MainActivity)
 
+        /* ---- pustaka suara di HP ---- */
+        @JavascriptInterface fun audioBegin(id: String): Boolean = LocalAudio.begin(this@MainActivity, id)
+        @JavascriptInterface fun audioChunk(b64: String): Boolean = LocalAudio.chunk(b64)
+        @JavascriptInterface fun audioEnd(id: String, sha256: String, size: Double): String = LocalAudio.end(this@MainActivity, id, sha256, size.toLong())
+        @JavascriptInterface fun audioAbort() = LocalAudio.abort()
+        @JavascriptInterface fun audioHas(id: String): Boolean = LocalAudio.has(this@MainActivity, id)
+        @JavascriptInterface fun audioDelete(id: String) = LocalAudio.delete(this@MainActivity, id)
+        @JavascriptInterface fun audioPreview(id: String): String = LocalAudio.preview(this@MainActivity, id)
+        @JavascriptInterface fun audioPreviewStop() = LocalAudio.stopPreview()
+        @JavascriptInterface fun audioPlaying(): Boolean = LocalAudio.playing
+        /** Daftarkan alamat HP ke server (ESP32 mengambil file suara dari HP ini). */
+        @JavascriptInterface fun phoneRegister() {
+            Thread { try { Api.phoneRegister(this@MainActivity) } catch (_: Exception) {} }.start()
+        }
+        @JavascriptInterface fun phoneInfo(): String =
+            org.json.JSONObject().put("ip", FileServer.lanIp() ?: "").put("port", FileServer.port).toString()
+
         @JavascriptInterface fun armed(): Boolean = Store.armed(this@MainActivity)
 
         @JavascriptInterface fun setArmed(on: Boolean) {
@@ -123,6 +140,7 @@ class MainActivity : Activity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         window.statusBarColor = Color.parseColor("#0E1A2C")
+        if (Store.loggedIn(this)) { FileServer.ensure(this); Thread { try { Api.phoneRegister(this) } catch (_: Exception) {} }.start() }
         web = WebView(this).apply {
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             setBackgroundColor(Color.parseColor("#0E1A2C"))

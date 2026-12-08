@@ -17,8 +17,12 @@ async function getAudio(db, id) {
   return row;
 }
 
+/** Suara unggahan sekolah disimpan di HP sekolah, bukan di server (storage_path hanya penanda 'phone:<id>'). */
+export const onPhone = (row) => !row.shared_id && String(row.storage_path).startsWith('phone:');
+const hasServerFile = (row) => !row.shared_id && !onPhone(row);
+
 async function discard(db, row) {
-  if (!row.shared_id) await storage(db).remove([row.storage_path]); // file suara contoh dipakai bersama: jangan dihapus
+  if (hasServerFile(row)) await storage(db).remove([row.storage_path]); // suara contoh dipakai bersama & file di HP: bukan urusan server
   await db.from('audio_library').delete().eq('id', row.id);
 }
 
@@ -60,6 +64,7 @@ async function checkEspCapacity(db, ready, sizeBytes, replaced) {
 }
 
 // POST /api/audio  { op, ... }
+//   phone_register { host, port, key }       -> alamat HP di Wi-Fi sekolah, tempat ESP32 mengambil file suara
 //   shared_list                              -> daftar suara contoh dari admin (dipakai semua sekolah)
 //   shared_preview { id }                    -> { url } pratinjau suara contoh
 //   shared_add     { id }                    -> salin suara contoh ke pustaka sekolah (file tidak digandakan)
@@ -104,6 +109,20 @@ export default api({ methods: ['POST'], auth: 'admin' }, async ({ db, raw, schoo
       return { audio: audioToClient(done) };
     }
 
+    case 'phone_register': {
+      const host = String(body.host ?? ''); const port = Number(body.port); const key = String(body.key ?? '');
+      const priv = /^(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})$/.test(host) && host.split('.').every((p) => Number(p) <= 255);
+      if (!priv) throw new HttpError(400, 'Alamat HP harus alamat jaringan lokal (Wi-Fi sekolah)');
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new HttpError(400, 'Port tidak valid');
+      if (!/^[0-9a-f]{16,64}$/i.test(key)) throw new HttpError(400, 'Kunci tidak valid');
+      const cfg = must(await db.from('bell_config').select('settings').single());
+      const cur = cfg.settings?.phone;
+      if (!cur || cur.host !== host || cur.port !== port || cur.key !== key) {
+        must(await db.from('bell_config').update({ settings: { ...(cfg.settings || {}), phone: { host, port, key } } }));
+      }
+      return { changed: !cur || cur.host !== host || cur.port !== port || cur.key !== key };
+    }
+
     case 'init': {
       const meta = cleanAudioInit(body);
 
@@ -123,16 +142,10 @@ export default api({ methods: ['POST'], auth: 'admin' }, async ({ db, raw, schoo
         throw new HttpError(400, `Maksimal ${MAX_TRACKS} nada`);
       }
 
-      // kuota penyimpanan sekolah (hanya file milik sendiri; suara contoh tidak dihitung)
-      const quota = Number(school.audio_quota_mb ?? 50) * MB;
-      const own = ready.filter((r) => !r.shared_id).reduce((t, r) => t + Number(r.size_bytes), 0) - (replaced ? Number(replaced.size_bytes) : 0);
-      if (own + meta.size_bytes > quota) {
-        throw new HttpError(400, `Kuota penyimpanan suara sekolah habis: terpakai ${mb(own)} MB dari ${school.audio_quota_mb ?? 50} MB. Hapus nada yang tidak dipakai atau minta admin menambah kuota.`);
-      }
       await checkEspCapacity(db, ready, meta.size_bytes, replaced);
 
       const id = randomUUID();
-      const path = `${schoolFolder(db.schoolId)}/${id}.${meta.ext}`;
+      const path = `phone:${id}`; // file disimpan di HP sekolah; server hanya mencatat nama, ukuran, checksum
       must(
         await db.from('audio_library').insert({
           id, name: meta.name, file_name: meta.file_name, ext: meta.ext, storage_path: path,
@@ -140,23 +153,24 @@ export default api({ methods: ['POST'], auth: 'admin' }, async ({ db, raw, schoo
           ready: false, replaces: meta.replace_id,
         }),
       );
-      const up = must(await storage(db).createSignedUploadUrl(path));
-      return { id, upload_url: up.signedUrl };
+      return { id, on_phone: true };
     }
 
     case 'confirm': {
       const row = await getAudio(db, body.id);
       if (row.ready) return { audio: audioToClient(row) }; // sudah dikonfirmasi (idempoten)
 
-      const cut = row.storage_path.lastIndexOf('/');
-      const dir = cut < 0 ? '' : row.storage_path.slice(0, cut);
-      const base = row.storage_path.slice(cut + 1);
-      const found = must(await storage(db).list(dir, { search: base, limit: 5 }));
-      const obj = found.find((o) => o.name === base);
-      if (!obj) throw new HttpError(400, 'File belum sampai ke penyimpanan. Coba unggah lagi.');
-      if (Number(obj.metadata?.size) !== Number(row.size_bytes)) {
-        await discard(db, row);
-        throw new HttpError(400, 'Ukuran file di penyimpanan tidak cocok. Unggah ulang.');
+      if (hasServerFile(row)) {  // berkas lama di storage (sebelum suara disimpan di HP)
+        const cut = row.storage_path.lastIndexOf('/');
+        const dir = cut < 0 ? '' : row.storage_path.slice(0, cut);
+        const base = row.storage_path.slice(cut + 1);
+        const found = must(await storage(db).list(dir, { search: base, limit: 5 }));
+        const obj = found.find((o) => o.name === base);
+        if (!obj) throw new HttpError(400, 'File belum sampai ke penyimpanan. Coba unggah lagi.');
+        if (Number(obj.metadata?.size) !== Number(row.size_bytes)) {
+          await discard(db, row);
+          throw new HttpError(400, 'Ukuran file di penyimpanan tidak cocok. Unggah ulang.');
+        }
       }
 
       let preferred = null;
@@ -166,7 +180,7 @@ export default api({ methods: ['POST'], auth: 'admin' }, async ({ db, raw, schoo
           // pindahkan referensi jadwal ke file baru, lalu hapus yang lama; nomor track dipertahankan
           must(await db.from('bell_schedule').update({ audio_id: row.id }).eq('audio_id', old.id));
           must(await db.from('audio_library').delete().eq('id', old.id));
-          await storage(db).remove([old.storage_path]);
+          if (hasServerFile(old)) await storage(db).remove([old.storage_path]);
           preferred = old.track_no;
         }
       }
@@ -185,7 +199,7 @@ export default api({ methods: ['POST'], auth: 'admin' }, async ({ db, raw, schoo
 
     case 'delete': {
       const row = await getAudio(db, body.id);
-      if (!row.shared_id) await storage(db).remove([row.storage_path]); // suara contoh: file milik platform, jangan dihapus
+      if (hasServerFile(row)) await storage(db).remove([row.storage_path]); // suara contoh: milik platform; suara sekolah: ada di HP
       must(await db.from('audio_library').delete().eq('id', row.id)); // jadwal terkait -> nada bawaan
       await db.from('bell_log').insert({ source: 'audio', event: 'deleted', message: `Nada "${row.name}" dihapus`, ref: row.id });
       return {};
@@ -193,6 +207,7 @@ export default api({ methods: ['POST'], auth: 'admin' }, async ({ db, raw, schoo
 
     case 'preview': {
       const row = await getAudio(db, body.id);
+      if (onPhone(row)) throw new HttpError(400, 'Suara ini tersimpan di HP sekolah. Putar lewat Aplikasi HP.');
       const res = must(await storage(db).createSignedUrl(row.storage_path, 600));
       return { url: res.signedUrl };
     }

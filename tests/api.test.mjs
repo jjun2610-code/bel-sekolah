@@ -37,7 +37,7 @@ const sha = 'a'.repeat(64);
 async function uploadAudio(name, size = 5000, ext = 'mp3', extra = {}) {
   const init = await call(audio, { headers: adminH(), body: { op: 'init', file_name: `${name}.${ext}`, size, sha256: sha, name, ...extra } });
   assert.equal(init.code, 200, JSON.stringify(init.body));
-  db.simulateUpload(`${DEFAULT_SCHOOL_ID}/${init.body.id}.${ext}`, size);
+  assert.equal(init.body.upload_url, undefined); assert.equal(init.body.on_phone, true); // file disimpan di HP, bukan di server
   const conf = await call(audio, { headers: adminH(), body: { op: 'confirm', id: init.body.id } });
   assert.equal(conf.code, 200, JSON.stringify(conf.body));
   return conf.body.audio;
@@ -126,7 +126,7 @@ test('audio: unggah -> konfirmasi, nomor track berurutan, hapus', async () => {
   assert.equal(a.track_no, 1); assert.equal(b.track_no, 2);
   assert.equal(a.sync.status, 'pending');
   const prev = await call(audio, { headers: adminH(), body: { op: 'preview', id: a.id } });
-  assert.match(prev.body.url, /^https:\/\//);
+  assert.equal(prev.code, 400); assert.match(prev.body.error, /HP sekolah/); // server tidak punya filenya
   const ren = await call(audio, { headers: adminH(), body: { op: 'rename', id: a.id, name: 'Masuk 2' } });
   assert.equal(ren.body.audio.name, 'Masuk 2');
   await call(audio, { headers: adminH(), body: { op: 'delete', id: a.id } });
@@ -134,14 +134,33 @@ test('audio: unggah -> konfirmasi, nomor track berurutan, hapus', async () => {
   assert.equal(c.track_no, 1);
 });
 
-test('audio: konfirmasi ditolak bila file belum/salah ukuran diunggah', async () => {
-  const init = await call(audio, { headers: adminH(), body: { op: 'init', file_name: 'x.mp3', size: 5000, sha256: sha } });
-  let r = await call(audio, { headers: adminH(), body: { op: 'confirm', id: init.body.id } });
-  assert.equal(r.code, 400); assert.match(r.body.error, /belum sampai/);
-  db.simulateUpload(`${DEFAULT_SCHOOL_ID}/${init.body.id}.mp3`, 4999);
-  r = await call(audio, { headers: adminH(), body: { op: 'confirm', id: init.body.id } });
-  assert.equal(r.code, 400); assert.match(r.body.error, /tidak cocok/);
-  assert.equal(db.tables.audio_library.length, 0); // baris dibersihkan
+test('audio di HP: server tidak menyimpan file; alamat HP dipakai ESP32 mengambil file', async () => {
+  const a = await uploadAudio('Di HP', 5000);
+  assert.equal(db.objects.size, 0);
+  assert.equal(db.tables.audio_library[0].storage_path, `phone:${a.id}`);
+  // belum ada alamat HP -> ESP32 menunggu
+  let cfg = await call(devConfig, { method: 'GET', headers: devH() });
+  assert.equal(cfg.body.audio_library[0].download_url, null);
+  const v0 = cfg.body.config_version;
+  // alamat HP harus alamat jaringan lokal
+  for (const host of ['8.8.8.8', 'evil.example.com', '192.168.1.300']) {
+    assert.equal((await call(audio, { headers: adminH(), body: { op: 'phone_register', host, port: 8765, key: 'ab'.repeat(16) } })).code, 400, host);
+  }
+  assert.equal((await call(audio, { headers: adminH(), body: { op: 'phone_register', host: '192.168.1.20', port: 80, key: 'ab'.repeat(16) } })).code, 400);
+  const key = 'ab'.repeat(16);
+  const reg = await call(audio, { headers: adminH(), body: { op: 'phone_register', host: '192.168.1.20', port: 8765, key } });
+  assert.equal(reg.code, 200); assert.equal(reg.body.changed, true);
+  cfg = await call(devConfig, { method: 'GET', headers: devH() });
+  assert.equal(cfg.body.audio_library[0].download_url, `http://192.168.1.20:8765/a/${a.id}?k=${key}`);
+  assert.ok(cfg.body.config_version > v0); // ESP32 mengambil konfigurasi baru
+  assert.equal((await call(audio, { headers: adminH(), body: { op: 'phone_register', host: '192.168.1.20', port: 8765, key } })).body.changed, false);
+  // kunci HP tidak muncul di tampilan admin
+  const st = await call(state, { method: 'GET', headers: adminH() });
+  assert.ok(!JSON.stringify(st.body).includes(key));
+  // hapus tidak menyentuh storage server
+  db.simulateUpload('shared/x.mp3', 1);
+  assert.equal((await call(audio, { headers: adminH(), body: { op: 'delete', id: a.id } })).code, 200);
+  assert.equal(db.objects.size, 1);
 });
 
 test('audio: tolak bila melebihi kapasitas memori ESP32', async () => {
@@ -289,7 +308,7 @@ test('sinkronisasi perangkat: status, event, status audio, versi konfigurasi, co
   assert.equal(cfg.code, 200);
   assert.equal(cfg.body.config_version, s1.body.config_version);
   assert.equal(cfg.body.audio_library.length, 1);
-  assert.match(cfg.body.audio_library[0].download_url, /^https:\/\/.*\.mp3/);
+  assert.equal(cfg.body.audio_library[0].download_url, null); // file di HP sekolah; alamat HP belum didaftarkan
   assert.equal(cfg.body.audio_library[0].sha256, sha);
   const entry = cfg.body.bell_schedule.entries[0];
   assert.deepEqual([entry.time, entry.track_no, entry.duration_sec, entry.days], ['07:00', 1, 0, [1, 2]]);
@@ -353,8 +372,7 @@ test('isolasi: sekolah B tidak bisa melihat atau mengubah data sekolah A', async
   const prevDefault = db.tables.audio_library.length;
   const initA = await call(audio, { headers: schH(A), body: { op: 'init', file_name: 'a.mp3', size: 5000, sha256: sha, name: 'Nada A' } });
   assert.equal(initA.code, 200);
-  assert.ok(initA.body.upload_url.includes(`/${A.id}/`)); // file di folder sekolah A
-  db.simulateUpload(`${A.id}/${initA.body.id}.mp3`, 5000);
+  assert.equal(initA.body.on_phone, true);
   const audA = (await call(audio, { headers: schH(A), body: { op: 'confirm', id: initA.body.id } })).body.audio;
   const entA = (await call(schedule, { headers: schH(A), body: { op: 'upsert', entry: { profile: 'reguler', time: '07:00', days: [1], audio_id: audA.id } } })).body.entry;
   await call(schedule, { headers: schH(A), body: { op: 'set_settings', volume: 33 } });
@@ -505,19 +523,12 @@ test('suara contoh: dua sekolah memakai file yang sama, file tidak digandakan', 
   assert.equal(listA.body.shared[0].added, false);
 });
 
-test('suara contoh: tidak dihitung kuota, file sendiri dihitung; ganti file contoh ditolak', async () => {
+test('suara contoh: salinan tidak bisa diganti filenya', async () => {
   const sample = await sharedSample('Bel Besar', 10 * 1024 * 1024);
   await call(audio, { headers: adminH(), body: { op: 'shared_add', id: sample.id } });
   const added = db.tables.audio_library[0];
   const rep = await call(audio, { headers: adminH(), body: { op: 'init', file_name: 'x.mp3', size: 100, sha256: sha, replace_id: added.id } });
   assert.equal(rep.code, 400);
-  schoolRow().audio_quota_mb = 1;
-  const big = await call(audio, { headers: adminH(), body: { op: 'init', file_name: 'x.mp3', size: 2 * 1024 * 1024, sha256: sha } });
-  assert.equal(big.code, 400); assert.match(big.body.error, /Kuota/);
-  const ok = await call(audio, { headers: adminH(), body: { op: 'init', file_name: 'x.mp3', size: 500 * 1024, sha256: sha } });
-  assert.equal(ok.code, 200);
-  const st = await call(state, { method: 'GET', headers: adminH() });
-  assert.equal(st.body.limits.audio_quota_bytes, 1048576); assert.equal(st.body.limits.audio_used_bytes, 0);
 });
 
 test('suara contoh: sekolah lain tidak bisa mengakses suara pribadi; hapus contoh menghapus salinan & file', async () => {

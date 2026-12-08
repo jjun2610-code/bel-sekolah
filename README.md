@@ -128,3 +128,10 @@ cd firmware && g++ -std=c++17 -Wall -Wextra -I src test/test_scheduler.cpp -o /t
 
 Setiap akun sekolah hanya bisa masuk di **satu perangkat** (HP atau browser) pada satu waktu. Login dari perangkat lain ditolak (409) sampai perangkat pertama keluar. Perangkat yang sama boleh masuk berulang (aplikasi dan tampilannya berbagi id perangkat).
 Sesi dilepas oleh: tombol Keluar, admin platform ("Lepas sesi" di panel sekolah), reset PIN, atau otomatis bila perangkat tidak aktif lebih dari 12 jam. Migrasi: `supabase/migrations/004_satu_sesi_login.sql`.
+
+## Suara disimpan di HP (v2.2)
+
+File suara yang diunggah sekolah **tidak disimpan di server**. Aplikasi HP menyimpannya di penyimpanan privat aplikasi dan menjalankan server file kecil (port 8765–8785). Server Bel Sekolah hanya mencatat nama, ukuran, dan checksum (`storage_path = phone:<id>`). HP mendaftarkan alamat Wi-Fi-nya (`/api/audio` op `phone_register`), lalu ESP32 mengunduh file dari alamat itu memakai kode unduhan yang sama seperti sebelumnya (Range + SHA-256), jadi firmware tidak berubah.
+Syarat: HP dan ESP32 di Wi-Fi yang sama (tanpa AP isolation) dan aplikasi terbuka sampai status nada menjadi "tersimpan". Setelah tersimpan, ESP32 tidak membutuhkan HP lagi.
+Suara contoh dari admin tetap di server (satu salinan untuk semua sekolah); HP mengunduhnya ke pustaka lokal untuk bel di HP.
+Unggahan lewat browser (Chrome/laptop) dinonaktifkan: browser tidak bisa menyimpan ke HP atau mengirim ke ESP32.

@@ -23,6 +23,7 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
                 val st = Api.fetchState(c)
                 Store.setState(c, st.toString())
                 prefetch(c, st)
+                try { Api.phoneRegister(c) } catch (_: Exception) {}
                 Scheduler.scheduleNext(c)
                 StandbyService.sync(c)
                 true
@@ -34,25 +35,19 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
             }
         }
 
-        /** Unduh file suara yang dipakai jadwal supaya bel tetap bunyi walau internet mati. */
+        /**
+         * Suara contoh (salinan dari admin) diunduh ke HP supaya bel tetap bunyi walau internet mati.
+         * Suara unggahan sekolah sudah ada di HP; hanya file yang id-nya sudah dihapus dari pustaka yang dibersihkan.
+         */
         private fun prefetch(c: Context, st: JSONObject) {
-            val used = HashSet<String>()
-            val sched = st.getJSONArray("schedule")
-            for (i in 0 until sched.length()) {
-                val e = sched.getJSONObject(i)
-                if (e.optBoolean("enabled", true) && !e.isNull("audio_id")) used.add(e.getString("audio_id"))
-            }
             val audio = st.getJSONArray("audio")
             val keep = HashSet<String>()
             for (i in 0 until audio.length()) {
                 val a = audio.getJSONObject(i)
                 val id = a.getString("id")
-                if (id in used) {
-                    keep.add("$id.bin")
-                    Api.ensureAudio(c, id, a.optLong("size_bytes", 0L))
-                }
+                keep.add("$id.bin")
+                if (a.optBoolean("shared", false)) Api.ensureAudio(c, id, a.optLong("size_bytes", 0L))
             }
-            // hapus file suara yang sudah tidak dipakai
             Api.audioFile(c, "x").parentFile?.listFiles()?.forEach { if (it.name !in keep) it.delete() }
         }
 

@@ -35,6 +35,18 @@ object Store {
     fun armed(c: Context): Boolean = p(c).getBoolean("armed", false)
     fun setArmed(c: Context, v: Boolean) = p(c).edit().putBoolean("armed", v).apply()
 
+    /** Kunci pengambilan file oleh ESP32 dari HP ini (acak, dibuat sekali). */
+    fun serveKey(c: Context): String {
+        p(c).getString("serve_key", null)?.let { return it }
+        val b = ByteArray(16); java.security.SecureRandom().nextBytes(b)
+        val k = b.joinToString("") { "%02x".format(it) }
+        p(c).edit().putString("serve_key", k).apply()
+        return k
+    }
+
+    fun lastReg(c: Context): String? = p(c).getString("last_reg", null)
+    fun setLastReg(c: Context, v: String?) = p(c).edit().putString("last_reg", v).apply()
+
     /** Id perangkat ini (acak, dibuat sekali). Tidak ikut terhapus saat keluar, dipakai aturan satu akun satu perangkat. */
     fun device(c: Context): String {
         p(c).getString("device", null)?.let { return it }
