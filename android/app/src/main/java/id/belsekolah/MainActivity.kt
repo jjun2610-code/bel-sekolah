@@ -29,6 +29,8 @@ class MainActivity : Activity() {
 
     /** Dipanggil dari JavaScript sebagai window.BelNative. */
     inner class Bridge {
+        @JavascriptInterface fun deviceId(): String = Store.device(this@MainActivity)
+
         @JavascriptInterface fun armed(): Boolean = Store.armed(this@MainActivity)
 
         @JavascriptInterface fun setArmed(on: Boolean) {

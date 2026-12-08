@@ -123,3 +123,8 @@ cd firmware && g++ -std=c++17 -Wall -Wextra -I src test/test_scheduler.cpp -o /t
 - Unduh: tombol **Aplikasi HP** (rilis `apk-latest` di GitHub). Package `id.belsekolah.app` tidak pernah berubah.
 - Kunci tanda tangan dibuat sekali oleh build pertama dan disimpan di tabel `app_secrets` Supabase (bukan di repo). Build GitHub Actions mengambilnya lewat OIDC (`/api/ci/keystore`), hanya dari repo ini, cabang `main`.
 - Rilis baru: naikkan `VERSION_CODE`/`VERSION_NAME` di `android/version.properties` **dan** `public/app-version.json`, push, deploy. Aplikasi yang terpasang menampilkan **Update Sekarang**; data dan login tetap.
+
+## Satu akun, satu perangkat
+
+Setiap akun sekolah hanya bisa masuk di **satu perangkat** (HP atau browser) pada satu waktu. Login dari perangkat lain ditolak (409) sampai perangkat pertama keluar. Perangkat yang sama boleh masuk berulang (aplikasi dan tampilannya berbagi id perangkat).
+Sesi dilepas oleh: tombol Keluar, admin platform ("Lepas sesi" di panel sekolah), reset PIN, atau otomatis bila perangkat tidak aktif lebih dari 12 jam. Migrasi: `supabase/migrations/004_satu_sesi_login.sql`.

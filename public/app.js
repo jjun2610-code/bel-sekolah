@@ -53,6 +53,7 @@ const ICON = {
   copy: '<rect x="8" y="8" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>',
   school: '<path d="M3 10 12 5l9 5-9 5-9-5Z"/><path d="M7 12.5V17c0 1 2.2 2 5 2s5-1 5-2v-4.5"/>',
+  logout: '<path d="M14 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="M10 8l-4 4 4 4M6 12h10"/>',
   key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3"/>',
   phone: '<rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/>',
 };
@@ -140,7 +141,16 @@ function showLogin(msg) {
   $('#pin').value = '';
   setTimeout(() => $(store.get('bel_school') ? '#pin' : '#school').focus(), 50);
 }
+/** Id perangkat: tetap sama selama aplikasi/browser tidak dihapus datanya. Dipakai aturan "satu akun satu perangkat". */
+function devId() {
+  try { if (window.BelNative && typeof window.BelNative.deviceId === 'function') return window.BelNative.deviceId(); } catch {}
+  let d = store.get('bel_dev');
+  if (!d || !/^[A-Za-z0-9_-]{8,64}$/.test(d)) { d = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(36).slice(2)).replace(/[^A-Za-z0-9_-]/g, ''); store.set('bel_dev', d); }
+  return d;
+}
 function logout(expired = false) {
+  // lepaskan sesi di server supaya akun bisa dipakai perangkat lain (gagal pun tidak masalah)
+  if (!expired && S.token && S.role === 'school') { try { fetch('/api/school', { method: 'POST', keepalive: true, headers: { 'content-type': 'application/json', authorization: `Bearer ${S.token}` }, body: JSON.stringify({ op: 'logout' }) }).catch(() => {}); } catch {} }
   store.del('bel_token');
   try { window.BelNative?.logout(); } catch {}
   S.token = null; S.data = null; S.sig = ''; S.role = null; S.school = null; local.on = false; store.set('bel_local', '0');
@@ -152,7 +162,7 @@ $('#loginForm').addEventListener('submit', async (e) => {
   const btn = e.submitter; btn.disabled = true;
   try {
     const slug = $('#school').value.trim().toLowerCase();
-    const r = await api('/api/login', { body: { school: slug, pin: $('#pin').value } });
+    const r = await api('/api/login', { body: { school: slug, pin: $('#pin').value, device: devId() } });
     S.token = r.token; store.set('bel_token', r.token); store.set('bel_school', slug);
     S.role = r.role; S.school = r.school; store.set('bel_role', r.role);
     if (r.role === 'school' && NAT) { try { typeof NAT.version === 'function' ? NAT.login(slug, $('#pin').value) : NAT.login($('#pin').value); } catch {} }
@@ -637,11 +647,12 @@ function vPlatform() {
         <div class="row__sub">Kode: <b class="num">${esc(x.slug)}</b>${x.city ? ' · ' + esc(x.city) : ''}</div>
         <div class="schoolrow__meta">
           <span class="badge ${x.device_online ? 'badge--ok' : ''}">ESP32 ${x.device_online ? 'online' : x.device_last_seen ? 'offline ' + esc(ago(x.device_last_seen)) : 'belum terhubung'}</span>
-          <span class="badge">${x.schedules} jadwal</span><span class="badge">${x.audios} nada</span><span class="badge">Suara sendiri ${fmtBytes(x.audio_used_bytes || 0)} / ${x.audio_quota_mb} MB</span>
+          <span class="badge">${x.schedules} jadwal</span><span class="badge">${x.audios} nada</span><span class="badge ${x.session_active ? 'badge--ok' : ''}">${x.session_active ? 'Sedang masuk di 1 perangkat' : 'Belum ada yang masuk'}</span><span class="badge">Suara sendiri ${fmtBytes(x.audio_used_bytes || 0)} / ${x.audio_quota_mb} MB</span>
           ${x.custom_pin || !x.is_default ? '' : '<span class="badge badge--warn">Memakai PIN awal</span>'}
         </div>
       </div>
       <div class="row__actions">
+        ${x.session_active ? `<button class="icon-btn" type="button" data-action="pschrelease" data-id="${x.id}" aria-label="Lepas sesi login ${esc(x.name)}" title="Lepas sesi login">${ic('logout')}</button>` : ''}
         <button class="icon-btn" type="button" data-action="pschquota" data-id="${x.id}" aria-label="Atur kuota ${esc(x.name)}" title="Atur kuota suara">${ic('chip')}</button>
         <button class="icon-btn" type="button" data-action="pschreset" data-id="${x.id}" aria-label="Reset PIN ${esc(x.name)}" title="Reset PIN">${ic('key')}</button>
         ${x.is_default ? '' : `<button class="btn btn-sm" type="button" data-action="pschactive" data-id="${x.id}" data-on="${x.active ? '0' : '1'}">${x.active ? 'Nonaktifkan' : 'Aktifkan'}</button>
@@ -1023,6 +1034,12 @@ document.addEventListener('click', async (e) => {
       if (!(await confirmSheet(`Reset PIN ${x.name}?`, 'PIN lama tidak berlaku lagi dan semua perangkat sekolah itu harus masuk ulang.', 'Reset PIN'))) return;
       try { const r = await api('/api/platform', { body: { op: 'reset_pin', id } }); secretSheet(`PIN baru ${x.name}`, 'Berikan ke admin sekolah. PIN hanya ditampilkan sekali.', [['Kode sekolah', x.slug], ['PIN', r.pin]]); await refresh(true); } catch (err) { toast(err.message, 'bad'); }
       return;
+    }
+    case 'pschrelease': {
+      const x = S.data.schools.find((q) => q.id === id);
+      if (!(await confirmSheet(`Lepas sesi ${x.name}?`, 'Perangkat yang sedang masuk akan keluar. Setelah itu akun bisa dipakai masuk dari perangkat lain. Gunakan bila HP lama hilang atau rusak.', 'Lepas sesi'))) return;
+      try { await api('/api/platform', { body: { op: 'release_session', id } }); toast('Sesi dilepas'); } catch (err) { toast(err.message, 'bad'); }
+      return refresh(true);
     }
     case 'pschactive': {
       try { await api('/api/platform', { body: { op: 'set_active', id, active: el.dataset.on === '1' } }); toast(el.dataset.on === '1' ? 'Sekolah diaktifkan' : 'Sekolah dinonaktifkan'); await refresh(true); } catch (err) { toast(err.message, 'bad'); }

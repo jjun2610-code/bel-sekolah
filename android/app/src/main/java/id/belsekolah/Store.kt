@@ -35,5 +35,16 @@ object Store {
     fun armed(c: Context): Boolean = p(c).getBoolean("armed", false)
     fun setArmed(c: Context, v: Boolean) = p(c).edit().putBoolean("armed", v).apply()
 
-    fun clear(c: Context) = p(c).edit().clear().apply()
+    /** Id perangkat ini (acak, dibuat sekali). Tidak ikut terhapus saat keluar, dipakai aturan satu akun satu perangkat. */
+    fun device(c: Context): String {
+        p(c).getString("device", null)?.let { return it }
+        val d = java.util.UUID.randomUUID().toString()
+        p(c).edit().putString("device", d).apply()
+        return d
+    }
+
+    fun clear(c: Context) {
+        val d = device(c)
+        p(c).edit().clear().putString("device", d).apply()
+    }
 }

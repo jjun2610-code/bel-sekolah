@@ -546,3 +546,56 @@ test('platform: atur kuota sekolah', async () => {
   assert.equal(r.code, 200); assert.equal(schoolRow(sid).audio_quota_mb, 120);
   assert.equal((await call(platform, { headers: platH(), body: { op: 'set_quota', id: sid, mb: 0 } })).code, 400);
 });
+
+// ---------------------------------------------------------------- satu akun satu perangkat
+const DEV_A = 'perangkat-A-0001'; const DEV_B = 'perangkat-B-0002';
+const loginAs = (slug, pin, device, ip = '1.2.3.4') => call(login, { headers: { 'x-forwarded-for': ip }, body: { school: slug, pin, device } });
+
+test('sesi: perangkat kedua ditolak selama perangkat pertama aktif; logout melepas', async () => {
+  const s = await newSchool('Sekolah Sesi', { slug: 'sesi-satu', pin: '654321' });
+  const a = await loginAs('sesi-satu', '654321', DEV_A);
+  assert.equal(a.code, 200);
+  const b = await loginAs('sesi-satu', '654321', DEV_B);
+  assert.equal(b.code, 409); assert.match(b.body.error, /perangkat lain/);
+  // perangkat yang sama boleh masuk lagi (token lama tetap berlaku, mis. aplikasi + WebView)
+  const a2 = await loginAs('sesi-satu', '654321', DEV_A);
+  assert.equal(a2.code, 200);
+  const auth = (t) => ({ authorization: `Bearer ${t}` });
+  assert.equal((await call(state, { method: 'GET', headers: auth(a.body.token) })).code, 200);
+  assert.equal((await call(state, { method: 'GET', headers: auth(a2.body.token) })).code, 200);
+  // logout melepas, perangkat B kini bisa masuk dan token A mati
+  assert.equal((await call(schoolApi, { headers: auth(a.body.token), body: { op: 'logout' } })).code, 200);
+  assert.equal((await call(state, { method: 'GET', headers: auth(a.body.token) })).code, 401);
+  const b2 = await loginAs('sesi-satu', '654321', DEV_B);
+  assert.equal(b2.code, 200);
+  assert.equal((await call(state, { method: 'GET', headers: auth(a2.body.token) })).code, 401);
+  assert.equal((await call(state, { method: 'GET', headers: auth(b2.body.token) })).code, 200);
+});
+
+test('sesi: lepas otomatis bila lama tidak aktif; sekolah lain tidak terpengaruh', async () => {
+  await newSchool('Sekolah Idle', { slug: 'sesi-idle', pin: '654321' });
+  await newSchool('Sekolah Lain', { slug: 'sesi-lain', pin: '654321' });
+  assert.equal((await loginAs('sesi-idle', '654321', DEV_A)).code, 200);
+  assert.equal((await loginAs('sesi-lain', '654321', DEV_B)).code, 200); // akun lain, perangkat B bebas
+  const row = db.tables.schools.find((x) => x.slug === 'sesi-idle');
+  assert.equal((await loginAs('sesi-idle', '654321', DEV_B)).code, 409);
+  row.session_seen_at = new Date(Date.now() - 13 * 3600 * 1000).toISOString(); // 13 jam tanpa aktivitas
+  assert.equal((await loginAs('sesi-idle', '654321', DEV_B)).code, 200);
+});
+
+test('sesi: admin platform bisa melepas sesi; reset PIN juga; tanpa id perangkat dianggap perangkat terpisah', async () => {
+  const s = await newSchool('Sekolah Lepas', { slug: 'sesi-lepas', pin: '654321' });
+  const a = await loginAs('sesi-lepas', '654321', DEV_A);
+  assert.equal(a.code, 200);
+  assert.equal((await loginAs('sesi-lepas', '654321', undefined)).code, 409); // klien lama tanpa id perangkat
+  const list = await call(platform, { headers: platH(), body: { op: 'list' } });
+  assert.equal(list.body.schools.find((x) => x.slug === 'sesi-lepas').session_active, true);
+  assert.equal((await call(schoolApi, { headers: adminH(), body: { op: 'logout' } })).code, 200); // sekolah utama: tidak mempengaruhi
+  const rel = await call(platform, { headers: platH(), body: { op: 'release_session', id: s.school.id } });
+  assert.equal(rel.code, 200); assert.equal(rel.body.school.session_active, false);
+  assert.equal((await call(state, { method: 'GET', headers: { authorization: `Bearer ${a.body.token}` } })).code, 401);
+  assert.equal((await loginAs('sesi-lepas', '654321', DEV_B)).code, 200);
+  const rp = await call(platform, { headers: platH(), body: { op: 'reset_pin', id: s.school.id, pin: '111222' } });
+  assert.equal(rp.code, 200);
+  assert.equal((await loginAs('sesi-lepas', '111222', DEV_A)).code, 200); // reset PIN melepas sesi B
+});

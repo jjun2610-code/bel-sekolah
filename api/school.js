@@ -7,6 +7,7 @@ import { checkSchoolPin, deviceKeyHash, hashPin, randomDeviceKey, signToken } fr
 //   get                         -> identitas sekolah
 //   update       { name, city } -> ubah nama / kota
 //   change_pin   { old_pin, new_pin }  -> PIN baru (token baru dikembalikan, token lama tidak berlaku)
+//   logout                      -> lepaskan sesi perangkat ini agar akun bisa dipakai perangkat lain
 //   rotate_device_key           -> kunci ESP32 baru (ditampilkan SEKALI; ESP32 harus diisi ulang)
 export default api({ methods: ['POST'], auth: 'school' }, async ({ raw, school, body }) => {
   const view = (s) => ({ name: s.name, city: s.city, slug: s.slug, custom_pin: Boolean(s.pin_hash), device_key_set: Boolean(s.device_key_hash) });
@@ -27,8 +28,13 @@ export default api({ methods: ['POST'], auth: 'school' }, async ({ raw, school, 
       if (!/^[0-9]{6,12}$/.test(next)) throw new HttpError(400, 'PIN baru harus 6–12 angka');
       if (!checkSchoolPin(school, String(body.old_pin ?? ''))) throw new HttpError(401, 'PIN lama salah');
       const row = must(await raw.from('schools').update({ pin_hash: hashPin(next), updated_at: new Date().toISOString() }).eq('id', school.id).select().single());
-      const { token, exp } = signToken('school', row);
+      const { token, exp } = signToken('school', row, undefined, undefined, row.session_device);
       return { school: view(row), token, expires_at: exp };
+    }
+
+    case 'logout': {
+      must(await raw.from('schools').update({ session_device: null, session_epoch: (school.session_epoch ?? 0) + 1, session_seen_at: null }).eq('id', school.id));
+      return {};
     }
 
     case 'rotate_device_key': {

@@ -1,6 +1,6 @@
 import { api, clientIp } from '../lib/http.js';
 import { HttpError, must } from '../lib/errors.js';
-import { DEFAULT_SLUG, PLATFORM_SLUG, checkPlatformPin, checkSchoolPin, requireSession, signToken } from '../lib/auth.js';
+import { DEFAULT_SLUG, PLATFORM_SLUG, checkPlatformPin, checkSchoolPin, cleanDevice, requireSession, sessionActive, signToken } from '../lib/auth.js';
 
 const MAX_FAILS = 5;
 const LOCK_MIN = 5;
@@ -68,6 +68,13 @@ export default api({ methods: ['GET', 'POST'] }, async ({ req, body, raw }) => {
     const { token, exp } = signToken('platform');
     return { token, expires_at: exp, role: 'platform', school: null };
   }
-  const { token, exp } = signToken('school', school);
-  return { token, expires_at: exp, role: 'school', school: publicSchool(school) };
+  // satu akun = satu perangkat: tolak bila perangkat lain masih memegang sesi
+  const device = cleanDevice(body.device);
+  if (sessionActive(school, now) && school.session_device !== device) {
+    throw new HttpError(409, 'Akun sekolah ini sedang masuk di perangkat lain. Keluar dulu dari perangkat itu, atau minta admin platform melepas sesinya.');
+  }
+  const epoch = school.session_device === device ? (school.session_epoch ?? 0) : (school.session_epoch ?? 0) + 1;
+  const fresh = must(await raw.from('schools').update({ session_device: device, session_epoch: epoch, session_seen_at: new Date(now).toISOString() }).eq('id', school.id).select().single());
+  const { token, exp } = signToken('school', fresh, undefined, now, device);
+  return { token, expires_at: exp, role: 'school', school: publicSchool(fresh) };
 });

@@ -3,7 +3,7 @@ import { HttpError, must } from '../lib/errors.js';
 import { storage } from '../lib/db.js';
 import { randomUUID } from 'node:crypto';
 import { cleanAudioInit, cleanText, isUuid, MAX_TRACKS } from '../lib/validate.js';
-import { DEFAULT_SCHOOL_ID, PLATFORM_SLUG, deviceKeyHash, hashPin, randomDeviceKey, randomPin } from '../lib/auth.js';
+import { DEFAULT_SCHOOL_ID, PLATFORM_SLUG, deviceKeyHash, hashPin, randomDeviceKey, randomPin, sessionActive } from '../lib/auth.js';
 import { isOnline } from '../lib/config.js';
 
 const RESERVED = new Set([PLATFORM_SLUG, 'api', 'www', 'app', 'login', 'platform']);
@@ -14,12 +14,13 @@ const slugify = (s) =>
 const MAX_SHARED = 60;
 const STALE_MS = 60 * 60 * 1000;
 const sharedView = (x, uses = 0) => ({ id: x.id, name: x.name, ext: x.ext, size_bytes: Number(x.size_bytes), duration_sec: x.duration_sec === null ? null : Number(x.duration_sec), ready: x.ready, used_by: uses });
-const view = (s, extra = {}) => ({ audio_quota_mb: s.audio_quota_mb, id: s.id, slug: s.slug, name: s.name, city: s.city, active: s.active, created_at: s.created_at, custom_pin: Boolean(s.pin_hash), ...extra });
+const view = (s, extra = {}) => ({ session_active: sessionActive(s), session_seen_at: s.session_seen_at ?? null, audio_quota_mb: s.audio_quota_mb, id: s.id, slug: s.slug, name: s.name, city: s.city, active: s.active, created_at: s.created_at, custom_pin: Boolean(s.pin_hash), ...extra });
 
 // POST /api/platform { op }  (hanya admin platform: kode "admin")
 //   list
 //   create     { name, city?, slug?, pin? } -> sekolah baru + PIN + kunci perangkat (ditampilkan SEKALI)
 //   reset_pin  { id, pin? }                 -> PIN baru (ditampilkan SEKALI)
+//   release_session { id }                  -> lepaskan sesi login sekolah (HP hilang/rusak)
 //   set_active { id, active }
 //   delete     { id, confirm: <kode sekolah> }
 //   set_quota  { id, mb }                   -> kuota penyimpanan suara milik sendiri (MB)
@@ -76,9 +77,18 @@ export default api({ methods: ['POST'], auth: 'platform' }, async ({ raw, body }
       if (!isUuid(body.id)) throw new HttpError(400, 'id sekolah tidak valid');
       const pin = body.pin ? String(body.pin) : randomPin();
       if (!/^[0-9]{6,12}$/.test(pin)) throw new HttpError(400, 'PIN harus 6–12 angka');
-      const row = must(await raw.from('schools').update({ pin_hash: hashPin(pin), updated_at: new Date().toISOString() }).eq('id', body.id).select().maybeSingle());
-      if (!row) throw new HttpError(404, 'Sekolah tidak ditemukan');
+      const cur = must(await raw.from('schools').select('session_epoch').eq('id', body.id).maybeSingle());
+      if (!cur) throw new HttpError(404, 'Sekolah tidak ditemukan');
+      const row = must(await raw.from('schools').update({ pin_hash: hashPin(pin), session_device: null, session_seen_at: null, session_epoch: (cur.session_epoch ?? 0) + 1, updated_at: new Date().toISOString() }).eq('id', body.id).select().maybeSingle());
       return { school: view(row), pin };
+    }
+
+    case 'release_session': {
+      if (!isUuid(body.id)) throw new HttpError(400, 'id sekolah tidak valid');
+      const cur = must(await raw.from('schools').select('session_epoch').eq('id', body.id).maybeSingle());
+      if (!cur) throw new HttpError(404, 'Sekolah tidak ditemukan');
+      const row = must(await raw.from('schools').update({ session_device: null, session_seen_at: null, session_epoch: (cur.session_epoch ?? 0) + 1 }).eq('id', body.id).select().single());
+      return { school: view(row) };
     }
 
     case 'set_active': {

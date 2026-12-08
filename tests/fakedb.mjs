@@ -7,7 +7,7 @@ let logId = 0;
 
 const DEFAULT_SCHOOL = '00000000-0000-0000-0000-000000000001';
 const DEFAULTS = {
-  schools: () => ({ id: randomUUID(), city: '', pin_hash: null, device_key_hash: null, audio_quota_mb: 50, active: true, created_at: now(), updated_at: now() }),
+  schools: () => ({ id: randomUUID(), city: '', pin_hash: null, device_key_hash: null, audio_quota_mb: 50, session_device: null, session_epoch: 0, session_seen_at: null, active: true, created_at: now(), updated_at: now() }),
   shared_audio: () => ({ id: randomUUID(), ready: false, duration_sec: null, created_at: now(), updated_at: now() }),
   audio_library: () => ({ id: randomUUID(), ready: false, track_no: null, replaces: null, shared_id: null, duration_sec: null, created_at: now(), updated_at: now() }),
   bell_schedule: () => ({ id: randomUUID(), label: '', days: [1, 2, 3, 4, 5, 6], enabled: true, audio_id: null, duration_sec: 10, created_at: now() }),
